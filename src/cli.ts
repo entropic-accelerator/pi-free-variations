@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { resolveConfig } from './config.js';
@@ -8,18 +9,21 @@ import { createHostModels, requireModelAccess } from './providers.js';
 export const HELP = `Usage:
   pi-freehand run --session DIR --provider openai|anthropic --model ID --prompt TEXT
                  [--cwd DIR] [--thinking off|minimal|low|medium|high|xhigh]
-                 [--max-turns N] [--request-id ID] [--profile baseline|shell]
+                 [--max-turns N] [--request-id ID] [--profile baseline|shell|editable]
   pi-freehand resume --session DIR
   pi-freehand inspect --session DIR
   pi-freehand transcript --session DIR
+  pi-freehand context-restore --session DIR
   pi-freehand models [--provider openai|anthropic]
 
 Each session holds one task. Repeating run with the same configuration and input
 returns the existing submission. Resume never resubmits the input.
 SIGINT/SIGTERM pause unfinished work for resume. After a hard crash, allow 30s
 for the session writer lock to expire. Shell commands run with your permissions.
-Profiles: baseline (four coding tools) and shell (one working Bash tool).
-The full FreeHand context bridge and meter are not yet implemented.
+Profiles: baseline (four coding tools), shell (Bash), editable (experimental
+Bash + guarded editable context). The meter is not implemented.
+context-restore archives the file and restores the committed working view;
+it does not reset immutable history or roll back a provider-rejected revision.
 `;
 
 export async function main(args = process.argv.slice(2)): Promise<number> {
@@ -34,8 +38,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   });
   if (values.help || args.length === 0) { process.stdout.write(HELP); return 0; }
   const [command] = positionals;
-  if (positionals.length !== 1 || !['run', 'resume', 'inspect', 'transcript', 'models'].includes(command ?? '')) {
-    throw new Error('Expected run, resume, inspect, transcript, or models. Use --help for usage.');
+  if (positionals.length !== 1 || !['run', 'resume', 'inspect', 'transcript', 'context-restore', 'models'].includes(command ?? '')) {
+    throw new Error('Expected run, resume, inspect, transcript, context-restore, or models. Use --help for usage.');
   }
   const models = createHostModels();
   if (command === 'models') {
@@ -51,7 +55,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   }
   if (!values.session?.trim()) throw new Error('--session is required.');
   if (command !== 'run' && Object.keys(values).some((key) => key !== 'session')) {
-    throw new Error('Resume/inspect/transcript use stored configuration; only --session is accepted.');
+    throw new Error('Resume/inspect/transcript/context-restore use stored configuration; only --session is accepted.');
   }
   if (command === 'run' && (!values.provider || !values.model || !values.prompt?.trim())) {
     throw new Error('run requires --provider, --model, and a nonempty --prompt.');
@@ -81,6 +85,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   process.on('SIGINT', onInt);
   process.on('SIGTERM', onTerm);
   try {
+    if (command === 'context-restore') {
+      if (!host.editableContext) throw new Error('This session has no editable context.');
+      await host.editableContext.restore(BACKGROUND_CONTEXT);
+      process.stdout.write('Archived the context file and restored the committed working view.\n');
+      return 0;
+    }
     if (command === 'inspect') {
       process.stdout.write(`${JSON.stringify(await host.inspect(), null, 2)}\n`);
       return 0;

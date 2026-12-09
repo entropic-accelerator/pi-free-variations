@@ -18,9 +18,11 @@ See [Phase 1: FreeHand on Pi Durable](docs/implementation-plan.md) for the basel
 
 ## Current implementation
 
-The shared durable host now runs two executable profiles: **baseline** (four coding
-tools) and **shell** (one real Bash tool). The full FreeHand context bridge and meter
-are not implemented yet; requesting `--profile freehand` fails explicitly. See [integration findings and remaining gates](docs/api-spike.md).
+The shared durable host runs **baseline** (four coding tools), **shell** (one real
+Bash tool), and experimental **editable** (Bash plus durable editable context and a
+mandatory request guard). The meter and full FreeHand parity are not implemented;
+`--profile freehand` remains unavailable. See [editable context and recovery](docs/editable-context.md)
+and [integration findings](docs/api-spike.md).
 
 Requires Node.js **22.19.0 or newer** (built-in SQLite). Dependencies are pinned to
 Pi Durable 1.7.0; the library's API is experimental.
@@ -48,7 +50,7 @@ node dist/cli.js inspect --session .sessions/example
 ```
 
 Optional run flags: `--thinking high`, `--max-turns 50`, `--request-id task-123`,
-and `--profile baseline` or `--profile shell`. Defaults are thinking off, no turn limit, and request ID
+and `--profile baseline`, `--profile shell`, or `--profile editable`. Defaults are thinking off, no turn limit, and request ID
 `initial`. The baseline uses Pi's `read`, `write`, `edit`, and `bash` tools with
 normal automatic compaction and a checked-in short coding-assistant prompt; it is
 not the full Pi coding-agent CLI.
@@ -57,7 +59,11 @@ Each session holds **one task**. Repeating `run` with the same input and configu
 returns the original submission; a different input/configuration requires a new
 session directory. `resume` uses persisted configuration and never resubmits the prompt.
 The final answer goes to stdout; session information, errors, and final usage go to stderr.
-`inspect` prints the manifest, submission pointer, pending work, and usage as JSON.
+`inspect` prints the manifest, submission pointer, pending work, usage, and (for
+`editable`) committed working-context state as JSON. The editable file is
+`SESSION/transcript.json`; `transcript --session DIR` still prints immutable entries.
+See the [format, failure behavior, and `context-restore` command](docs/editable-context.md)
+before using the experimental profile.
 
 Ctrl-C/SIGTERM closes the harness, preserving unfinished work for resume. After a
 hard crash, the writer lock can take 30 seconds to expire. Only one process may open

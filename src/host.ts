@@ -11,6 +11,9 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { configHash, hash, RUNTIME, runtimeFor, type RunConfig } from './config.js';
+import { createRequestGuard } from './freehand/request-guard.js';
+import { createEditableProfile } from './profiles/editable.js';
+import type { ContextBridge } from './freehand/context-bridge.js';
 import { createShellProfile } from './profiles/shell.js';
 import { baselineExtensions } from './profiles/baseline.js';
 
@@ -48,6 +51,7 @@ export class SessionHost {
     readonly root: Conversation,
     readonly manifest: Manifest,
     private readonly release: () => Promise<void>,
+    readonly editableContext: ContextBridge | undefined,
   ) {}
 
   static async open(options: OpenHostOptions): Promise<SessionHost> {
@@ -70,14 +74,22 @@ export class SessionHost {
       for (const extension of baselineExtensions) registry.install(extension);
       const shell = createShellProfile(directory);
       registry.install(shell);
+      let activeProfile: RunConfig['profile'] | undefined;
+      const guard = createRequestGuard(options.models, () => activeProfile !== 'baseline' && activeProfile !== 'shell');
+      let root: Conversation | undefined;
+      const editable = createEditableProfile(directory, () => {
+        if (!harness || !root) throw new Error('Host context is not initialized.');
+        return { harness, root };
+      }, guard);
+      registry.install(editable.extension);
       harness = await Harness.open(storage, {
-        models: options.models, registry,
+        models: guard.models, registry,
         env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? process.cwd() }),
-        settings: {
+        settings: () => ({
           extensions: baselineExtensions,
-          compaction: RUNTIME.compaction, retry: RUNTIME.retry,
+          compaction: RUNTIME.compaction, retry: activeProfile === 'editable' ? { ...RUNTIME.retry, enabled: false } : RUNTIME.retry,
           toolExecution: RUNTIME.toolExecution,
-        },
+        }),
         ...(options.onReport ? { onReport: options.onReport } : {}),
       }, context);
       const stored = await harness.snapshot(HostDoc, ROOT_CONVERSATION_ID, context);
@@ -94,6 +106,7 @@ export class SessionHost {
         throw new Error('No initialized pi-freehand session found.');
       }
       const config = stored?.manifest?.config ?? options.config!;
+      activeProfile = config.profile;
       if (!options.models.getModel(config.provider, config.model)) {
         throw new Error(`Unknown model: ${config.provider}/${config.model}`);
       }
@@ -102,9 +115,9 @@ export class SessionHost {
         schemaVersion: 1, createdAt: new Date().toISOString(), config,
         configHash: configHash(config), runtime: runtimeFor(config),
       };
-      const extensions = config.profile === 'shell' ? [shell] : baselineExtensions;
-      const tools = config.profile === 'shell' ? shell.tools! : CodingTools.tools!;
-      const root = await harness.root(context, {
+      const extensions = config.profile === 'editable' ? [editable.extension] : config.profile === 'shell' ? [shell] : baselineExtensions;
+      const tools = config.profile === 'editable' ? editable.extension.tools! : config.profile === 'shell' ? shell.tools! : CodingTools.tools!;
+      root = await harness.root(context, {
         agent: {
           model: { provider: config.provider, modelId: config.model },
           thinkingLevel: config.thinking, cwd: config.cwd,
@@ -115,7 +128,7 @@ export class SessionHost {
       });
       // A foreign/non-initialized root must not silently acquire host state on reopen.
       if (!(await harness.snapshot(HostDoc, root.id, context))?.manifest) throw new Error('Session has an unrecognized root.');
-      return new SessionHost(directory, harness, root, manifest, release);
+      return new SessionHost(directory, harness, root, manifest, release, config.profile === 'editable' ? editable.bridge : undefined);
     } catch (error) {
       try {
         if (harness) await harness.close(context);
@@ -151,6 +164,7 @@ export class SessionHost {
     const settled = await submission.wait(context);
     // A submission can settle before afterRun tasks finish. Drain before exporting/closing.
     await this.root.waitForIdle(context);
+    if (settled.status === 'done') await this.editableContext?.sync(undefined, context);
     let answer = '';
     if (settled.status === 'done' && settled.type === 'input') {
       const entry = await this.root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
@@ -174,6 +188,7 @@ export class SessionHost {
   async inspect() {
     return {
       manifest: this.manifest,
+      ...(this.editableContext ? { editableContext: await this.editableContext.state(context) } : {}),
       input: (await this.harness.snapshot(HostDoc, this.root.id, context))?.input ?? null,
       pending: await this.harness.inspect(context),
       usage: await this.harness.usage(context),

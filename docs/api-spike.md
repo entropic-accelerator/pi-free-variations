@@ -35,17 +35,31 @@ Executable checks live in `tests/durable-api.test.ts` and `tests/host.test.ts`.
 | Does reopen duplicate admitted user input? | No. Admission/recovery metadata survives SQLite reopen and the original submission is reacquired. |
 | Is interrupted Bash replayed? | No, using the built-in tool's default policy. A close during an executing command, followed by reopen, yields an interrupted result rather than repeating its filesystem side effect. |
 
-## Remaining release gates for the FreeHand profile
+## Editable-context slice implemented
 
-**FreeHand is deliberately not exposed as a CLI profile yet.** A minimal prompt plus Bash without durable editable context would not implement the planned harness.
+The experimental `editable` profile now adds a mandatory dispatch guard and durable
+working-context import/export to Bash. See [format, recovery, and limitations](editable-context.md).
+The original finding above still holds: hooks alone fail open. A one-use,
+identity/content/session-bound approval is now checked at the `Models` dispatch
+boundary, with regression tests proving no provider call on preparation failure.
 
-1. Establish a **mandatory request guard** that refuses provider dispatch when context preparation fails. Throwing from a hook cannot provide this. Investigate a host/provider adapter guard tied to the prepared request; if that cannot be made reliable across retries/reopen, propose a narrow required-hook failure policy upstream. Do not fall back to full history or send an empty/synthetic request silently.
-2. Implement the durable context revision and import/export protocol, including stale edits, queued inputs, tool-pair validation, and recovery around filesystem rename versus SQLite commit.
-3. Verify boundary-task deduplication and attempt memo selection under actual process termination, not just clean close/reopen.
-4. Implement and test image normalization and bounded provider rejection recovery, or document their limitations explicitly.
-5. Complete FreeHand output-policy parity and the meter. The executable `shell` profile now supplies `timeout_s`, explicit login Bash, process-group handling and session-owned full logs; its bounded tail differs from upstream FreeHand's head/tail truncation. The baseline continues to use Pi's built-in shell contract.
+Implemented and tested: cutoff/attempt-bound preparation, durable attempt memos,
+text/history edits without mutating entries, paired tool validation, rejection
+archives/diagnostics, import-before-append, intent/rename/ack recovery, late steering,
+explicit offline archive-and-restore, and draining final exports. Real child-process
+SIGKILL tests cover all three export checkpoints with SQLite and a durable boundary
+task. A loopback HTTP test exercises the real OpenAI adapter; it is not a live LLM.
 
-The tests are deterministic and use Pi's faux provider; no paid model requests were made. They validate integration, not model quality or benchmark superiority. Full SIGKILL/fault-injection, cross-platform process handling, and paired experiments remain later milestones.
+**Full `freehand` remains unavailable.** Remaining work includes the meter, new image
+normalization, automatic provider-schema rejection rollback/failed-run continuation,
+more crash/platform qualification, and output-policy parity (Bash currently retains
+a bounded tail rather than FreeHand's head/tail). Existing opaque content may be
+preserved/removed, not rewritten. Provider switching, mid-history system changes,
+and detached/concurrent file edits are unsupported. These are explicit limits,
+not claims of unrestricted upstream history editing.
+
+No paid model calls were made for this slice. The user's earlier successful live
+shell smoke test verifies the shell profile, not this new editable-context profile.
 
 ## Operational caveats
 
