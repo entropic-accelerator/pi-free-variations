@@ -1,0 +1,108 @@
+# Pi FreeHand
+
+An implementation of [FreeHand](https://github.com/microsoft/FreeHand) with Pi Durable.
+
+Why? FreeHand implements cognitive minimalism, meaning it eliminates as much LLM guidance as possible. Pi Durable offers runtime guarantees. It is operationally complex, but lives at the runtime layer and does not infect model context. Therefore, it is worthwhile to evaluate a cognitively minimalist harness running on with durable runtime guarantees.
+
+Pi Durable and FreeHand both run the agent with a ReAct loop. I'm curious on how using [RLM](https://arxiv.org/abs/2512.24601) for inference compares as an alternative to ReAct.
+
+Experiments compare three architectures:
+
+1. Baseline is a standard Pi Durable implementation.
+2. Freehand extension is the minimal Freehand harness implemented with Pi Durable transactions.
+3. RLM extension is Pi Durable using a programmatic REPL instead of Bash with externalized context.
+
+## Implementation plan
+
+See [Phase 1: FreeHand on Pi Durable](docs/implementation-plan.md) for the baseline and FreeHand implementation plan. The RLM/REPL approach is deferred to a later phase.
+
+## Current implementation
+
+The shared durable host now runs two executable profiles: **baseline** (four coding
+tools) and **shell** (one real Bash tool). The full FreeHand context bridge and meter
+are not implemented yet; requesting `--profile freehand` fails explicitly. See [integration findings and remaining gates](docs/api-spike.md).
+
+Requires Node.js **22.19.0 or newer** (built-in SQLite). Dependencies are pinned to
+Pi Durable 1.7.0; the library's API is experimental.
+
+```bash
+npm ci
+npm run check        # strict typecheck, deterministic tests, and build
+node dist/cli.js --help
+```
+
+### Run a task
+
+Set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` for the selected provider. Choose a model
+ID supported by that provider's Pi catalog; credentials are never stored in the run manifest.
+
+```bash
+node dist/cli.js run \
+  --session .sessions/example \
+  --provider openai --model gpt-6-sol \
+  --cwd /absolute/path/to/workspace \
+  --prompt "Inspect this project and explain how its tests run."
+
+node dist/cli.js resume --session .sessions/example
+node dist/cli.js inspect --session .sessions/example
+```
+
+Optional run flags: `--thinking high`, `--max-turns 50`, `--request-id task-123`,
+and `--profile baseline` or `--profile shell`. Defaults are thinking off, no turn limit, and request ID
+`initial`. The baseline uses Pi's `read`, `write`, `edit`, and `bash` tools with
+normal automatic compaction and a checked-in short coding-assistant prompt; it is
+not the full Pi coding-agent CLI.
+
+Each session holds **one task**. Repeating `run` with the same input and configuration
+returns the original submission; a different input/configuration requires a new
+session directory. `resume` uses persisted configuration and never resubmits the prompt.
+The final answer goes to stdout; session information, errors, and final usage go to stderr.
+`inspect` prints the manifest, submission pointer, pending work, and usage as JSON.
+
+Ctrl-C/SIGTERM closes the harness, preserving unfinished work for resume. After a
+hard crash, the writer lock can take 30 seconds to expire. Only one process may open
+a session at a time, including `inspect`. Use local storage, not a network filesystem.
+
+**Commands run with your permissions, without a sandbox or approval prompt.** Use
+an externally provisioned container/VM for untrusted tasks. Durable state does not
+make shell side effects exactly-once; an interrupted Bash call is not automatically
+rerun. Session databases contain conversation history and may contain sensitive data.
+
+## Experiment 001: request overhead
+
+Compare the **latest published upstream Pi and FreeHand releases** with our installed
+baseline and a clearly labeled, nonfunctional FreeHand request fixture. This is an
+independent measurement of first-request instructions and tool schemas—not a paper
+reproduction or a task-performance benchmark.
+
+```bash
+npm run experiment:overhead           # capture current releases; no paid model calls
+npm run experiment:overhead:recount   # recount saved fixtures offline
+```
+
+See [the experiment protocol](experiments/request-overhead/README.md) for isolation,
+version selection, counting rules, replay commands, and limitations.
+
+[Initial results (2026-12-09)](docs/experiment-001.md): upstream Pi **1,135** tokens;
+upstream FreeHand bare runtime **604**; our baseline **634**; request-only fixture
+**307**. See the report for configuration differences and counting limitations.
+
+## Real model tool-calling smoke test
+
+Configure a provider API key in your terminal environment, then:
+
+```bash
+npm run build
+node dist/cli.js models --provider openai
+npm run smoke:live -- --live --provider openai --model gpt-6-sol
+```
+
+This opt-in command makes **paid model requests and executes real Bash**, with a
+three-tool-round/180-second smoke limit (not a hard dollar cap). It checks a random
+file's digest against the output file, final answer, and paired durable tool-call
+records. No API key was available during development, so the paid LLM run remains
+unverified; automated tests use faux responses and a local HTTP/SSE simulator.
+
+See [live tool calling](docs/live-tool-calling.md) for setup, evidence, limits, and
+normal tasks using `--profile shell`. The experiment's request-only fixture is not
+used by this executable profile.

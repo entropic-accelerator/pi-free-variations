@@ -1,0 +1,38 @@
+{
+  "name": "pi-freehand",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FreeHand-inspired agent harness on Pi Durable",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "pi-freehand": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build",
+    "start": "node dist/cli.js",
+    "experiment:overhead": "npm run build && node experiments/request-overhead/run.mjs",
+    "experiment:overhead:recount": "node experiments/request-overhead/recount.mjs",
+    "smoke:live": "npm run build && node dist/smoke.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/proper-lockfile": "4.1.4",
+    "js-tiktoken": "1.0.21",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}

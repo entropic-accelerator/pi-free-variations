@@ -1,0 +1,17 @@
+{
+  "selection": "latest-published-releases",
+  "resolvedAt": "2026-12-09T13:01:56.910Z",
+  "pi": {
+    "version": "1.8.0",
+    "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.8.0.tgz",
+    "integrity": "sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g==",
+    "gitHead": null,
+    "archiveSha256": "32b0ba6dc151a4ca3ef46384e7a62835df5a785f74f81ba0cf11d7be2a5db6bc"
+  },
+  "freehand": {
+    "version": "0.1.4",
+    "url": "https://files.pythonhosted.org/packages/47/66/238964ff13aafc929bcbf9409f0dbeca57de9a811f114c60aae3ad438e64/freehand_ai-0.1.4.tar.gz",
+    "sha256": "f8a8542e98afbda23f9125d9fca93080f9123355e815eb05abb9d50759ea1180",
+    "archiveSha256": "f8a8542e98afbda23f9125d9fca93080f9123355e815eb05abb9d50759ea1180"
+  }
+}
