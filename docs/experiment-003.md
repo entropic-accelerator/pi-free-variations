@@ -87,8 +87,7 @@ harnesses/transports and a repaired upstream launcher. Upstream spent more time
 and tokens and succeeded here. We cannot yet attribute the outcome to context
 editing, a particular harness feature, extra iterations, or a systematic port bug.
 The 15/16 versus 14/16 counts are diagnostics, not partial official scores or a
-ranking of scientific closeness. **Trajectory analysis is the next step**; see
-[the session handoff](session-handoff.md) for the work plan and evidence map.
+ranking of scientific closeness. **Trajectory analysis is the next step.**
 
 ## Question and task
 

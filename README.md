@@ -159,8 +159,9 @@ npm run smoke:live -- --live --provider openai --model gpt-6-sol
 This opt-in command makes **paid model requests and executes real Bash**, with a
 three-tool-round/180-second smoke limit (not a hard dollar cap). It checks a random
 file's digest against the output file, final answer, and paired durable tool-call
-records. No API key was available during development, so the paid LLM run remains
-unverified; automated tests use faux responses and a local HTTP/SSE simulator.
+records. A subsequent user-run shell smoke with `openai/gpt-6.2-astra` passed all four
+checks. Automated tests use faux responses and a local HTTP/SSE simulator; that
+smoke result does not establish benchmark performance or verify every profile.
 
 See [live tool calling](docs/live-tool-calling.md) for setup, evidence, limits, and
 normal tasks using `--profile shell`. The experiment's request-only fixture is not

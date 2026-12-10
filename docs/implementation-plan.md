@@ -1,10 +1,5 @@
 # Phase 1: FreeHand on Pi Durable
 
-> Implementation status: the baseline host, executable Bash-only `shell` profile,
-> and opt-in [live tool-calling smoke runner](live-tool-calling.md) are available.
-> See [API spike findings](api-spike.md) for verified behavior, the 1.7.0 dependency pin,
-> and remaining gates before enabling the FreeHand profile.
-
 ## Goal and scope
 
 Implement the FreeHand ReAct harness **inside Pi Durable**, not a second agent loop around it. Keep decisions about strategy, shell commands, and context with the model; let Pi Durable own submissions, generation, tool execution, transactions, recovery, and usage accounting.
