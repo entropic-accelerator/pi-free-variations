@@ -18,7 +18,8 @@
     "start": "node dist/cli.js",
     "experiment:overhead": "npm run build && node experiments/request-overhead/run.mjs",
     "experiment:overhead:recount": "node experiments/request-overhead/recount.mjs",
-    "smoke:live": "npm run build && node dist/smoke.js"
+    "smoke:live": "npm run build && node dist/smoke.js",
+    "benchmark": "npm run build && node dist/benchmark/cli.js"
   },
   "license": "ISC",
   "dependencies": {

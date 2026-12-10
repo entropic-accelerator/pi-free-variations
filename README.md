@@ -96,6 +96,31 @@ version selection, counting rules, replay commands, and limitations.
 upstream FreeHand bare runtime **604**; our baseline **634**; request-only fixture
 **307**. See the report for configuration differences and counting limitations.
 
+## Experiment 002: paid coding-task pilot
+
+Run three deterministically graded JavaScript repairs with matched inputs under
+`baseline` and `freehand` (six trials). A credential-free preview is the default:
+
+```bash
+npm run benchmark -- --list
+npm run benchmark
+# From a terminal where OPENAI_API_KEY is already set:
+npm run benchmark -- --live --provider openai --model gpt-6.2-astra --max-cost-usd 2
+```
+
+This executes real tools and **paid requests**. Defaults: 8 model dispatches,
+2,048 output tokens per dispatch, 8 tool rounds and 180 seconds per trial.
+The $2 flag is a **reported-cost stop threshold, not a hard bill cap**.
+Use `--profiles baseline,shell,editable,freehand` for all four ablations.
+Artifacts and JSON/Markdown reports go to a fresh, ignored directory under
+`experiments/results/`. No API key is stored in the manifest.
+
+See [the pilot protocol](docs/experiment-002.md) for scoring, paired ordering,
+accounting, execution boundaries and limitations. This is a small custom functional
+pilot, not a public leaderboard benchmark or a test of long-context effectiveness.
+The first paid six-trial run passed all tasks under both profiles at an estimated
+$0.3805 total; neither profile needed context management. See the protocol for details.
+
 ## Real model tool-calling smoke test
 
 Configure a provider API key in your terminal environment, then:
