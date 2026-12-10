@@ -121,6 +121,31 @@ pilot, not a public leaderboard benchmark or a test of long-context effectivenes
 The first paid six-trial run passed all tasks under both profiles at an estimated
 $0.3805 total; neither profile needed context management. See the protocol for details.
 
+## Experiment 003: official scientific task
+
+Experiment 003 uses the official Terminal-Bench Science
+`ambient-rna-correction` task with **baseline, our FreeHand port, and upstream
+FreeHand**, defaulting to GPT-6-astra with high reasoning. It uses pinned inputs,
+fresh task containers and the official separate verifier—not the custom pilot grader.
+
+```bash
+npm run benchmark:science -- prepare
+npm run benchmark:science -- doctor     # start OrbStack/Docker first
+npm run benchmark:science -- validate   # oracle, no-op, and installation checks; no inference
+npm run benchmark:science -- run        # preview
+npm run benchmark:science -- run --live # authenticated terminal; three paid trials
+```
+
+**Container validation passed**: oracle reward 1, no-op reward 0, and all three
+harness setup checks succeeded. After repairing an upstream launch bug and
+revalidating, **upstream passed 16/16 checks**, while baseline passed 15/16 and
+our FreeHand port passed 14/16 (both official failures). The three completed model
+attempts cost an estimated **$10.32** in total. This is one attempt per arm, not
+evidence of a systematic advantage. The next step is trajectory analysis. The official task
+allows 8 hours with 4 CPUs/12 GiB RAM; this experiment has **no dollar stop**.
+See [Experiment 003](docs/experiment-003.md) for prerequisites, evidence, and why
+this is a current-task replication rather than an exact reproduction of paper scores.
+
 ## Real model tool-calling smoke test
 
 Configure a provider API key in your terminal environment, then:

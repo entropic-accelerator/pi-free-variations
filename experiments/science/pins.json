@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 1,
+  "task": {
+    "repository": "harbor-framework/terminal-bench-science",
+    "commit": "6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f",
+    "path": "tasks/life-sciences/biology/ambient-rna-correction",
+    "files": [
+      {
+        "path": "README.md",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/README.md",
+        "sha256": "b00768d272d7c01c224f51d41c4c46d628a4377056215bcbfcd6c0bb1af10600",
+        "bytes": 6183
+      },
+      {
+        "path": "UPSTREAM_LICENSE",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/LICENSE",
+        "sha256": "686163d3c26a71b124dc599a1706f2ed95a427b49250828f9d1b6af5daad5cf4",
+        "bytes": 11351
+      },
+      {
+        "path": "authoring/provenance/generate_data.py",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/authoring/provenance/generate_data.py",
+        "sha256": "3f1c6ad917c0cb073b7ded230e0cc1a3e747d66a4405cfd373b885be6cb2d2b4",
+        "bytes": 17971
+      },
+      {
+        "path": "environment/Dockerfile",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/Dockerfile",
+        "sha256": "3fcbaf87e8f85e3f3c26d63a0b1edabc6c9ba8e56eda7b2be008912741136b3a",
+        "bytes": 485
+      },
+      {
+        "path": "environment/data/filtered_feature_bc_matrix/barcodes.tsv.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/filtered_feature_bc_matrix/barcodes.tsv.gz",
+        "sha256": "351550352b83d40cfe1c5552295fdb4221fa20756226479b80795b6ff1677253",
+        "bytes": 25156
+      },
+      {
+        "path": "environment/data/filtered_feature_bc_matrix/features.tsv.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/filtered_feature_bc_matrix/features.tsv.gz",
+        "sha256": "44afde6faa3061bcd66ced814433d029466c37b509abfce1c5e290f7df01749c",
+        "bytes": 19153
+      },
+      {
+        "path": "environment/data/filtered_feature_bc_matrix/matrix.mtx.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/filtered_feature_bc_matrix/matrix.mtx.gz",
+        "sha256": "42e02abf0ff68ed3001105f54713ac48c9927849d1bfb4d77862fdca1f759b79",
+        "bytes": 13200166
+      },
+      {
+        "path": "environment/data/raw_feature_bc_matrix/barcodes.tsv.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/raw_feature_bc_matrix/barcodes.tsv.gz",
+        "sha256": "81a1a042381662356212e19dc31850c18c91f47833b1079220d7b3d7aa4ecad1",
+        "bytes": 28957
+      },
+      {
+        "path": "environment/data/raw_feature_bc_matrix/features.tsv.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/raw_feature_bc_matrix/features.tsv.gz",
+        "sha256": "8ccf391b0c705556161f7dc86f54e8e2626fc2d805c3fe153cf929b840177f08",
+        "bytes": 19153
+      },
+      {
+        "path": "environment/data/raw_feature_bc_matrix/matrix.mtx.gz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/data/raw_feature_bc_matrix/matrix.mtx.gz",
+        "sha256": "8e15145ac1f86ff400fef43ab01a11b6529f6e5758957d1b1476c5efdc5f3044",
+        "bytes": 13287709
+      },
+      {
+        "path": "environment/requirements.txt",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/environment/requirements.txt",
+        "sha256": "f6f36f019049c7f6f332bfa9c1bf6849909845a397af7deefb77e14b12c59740",
+        "bytes": 689
+      },
+      {
+        "path": "instruction.md",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/instruction.md",
+        "sha256": "5bde17ef9978661b98735701951581ae496c16b1b807cc888ac896d8a7fdd106",
+        "bytes": 4263
+      },
+      {
+        "path": "solution/solve.py",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/solution/solve.py",
+        "sha256": "5f80b1242076ce4c4624daf4355978e98d29356bcff5c1edc7b2834dd5e73f6d",
+        "bytes": 9041
+      },
+      {
+        "path": "solution/solve.sh",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/solution/solve.sh",
+        "sha256": "340e1768103b1d73f4693378e516b5a0bffa8cf5eb58195116605729326d4c99",
+        "bytes": 112
+      },
+      {
+        "path": "task.toml",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/task.toml",
+        "sha256": "eeff67600c5d723d00b8581dce422f046c9c8b4194dff2ddfe555da4db2dbd42",
+        "bytes": 1894
+      },
+      {
+        "path": "tests/Dockerfile",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/tests/Dockerfile",
+        "sha256": "4590b955d1651ac0debf5e5fdb1afd34364f9bd4743089d708ffb86da51f4559",
+        "bytes": 388
+      },
+      {
+        "path": "tests/ground_truth.npz",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/tests/ground_truth.npz",
+        "sha256": "8f36f21e28bcbc89ba4f00ae23b8bade03c79ce63cb07b6cb68026ea5f410aec",
+        "bytes": 11806593
+      },
+      {
+        "path": "tests/requirements.txt",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/tests/requirements.txt",
+        "sha256": "c1a57c82fb5300272302cc00865d968db975373891bc5c596c1920427108a397",
+        "bytes": 286
+      },
+      {
+        "path": "tests/test.sh",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/tests/test.sh",
+        "sha256": "743535c812353d4518c923d0227990846969fe11480c1d7fc2b8434e0fa8ea5c",
+        "bytes": 299
+      },
+      {
+        "path": "tests/test_state.py",
+        "url": "https://raw.githubusercontent.com/harbor-framework/terminal-bench-science/6f3dd7ae7fa52f2ce6f6df2fa95a1b8d2e51806f/tasks/life-sciences/biology/ambient-rna-correction/tests/test_state.py",
+        "sha256": "2eed303bfb7d3fd80fd60bec827be63aed66a726486e6f34babafc636ce326ab",
+        "bytes": 16815
+      }
+    ]
+  },
+  "harbor": "0.28.0",
+  "freehand": "0.1.5",
+  "python": "3.12.13",
+  "node": {
+    "version": "26.13.1",
+    "archives": {
+      "arm64": {
+        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-arm64.tar.xz",
+        "sha256": "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
+      },
+      "x64": {
+        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz",
+        "sha256": "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
+      }
+    }
+  }
+}
