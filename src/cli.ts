@@ -9,7 +9,7 @@ import { createHostModels, requireModelAccess } from './providers.js';
 export const HELP = `Usage:
   pi-freehand run --session DIR --provider openai|anthropic --model ID --prompt TEXT
                  [--cwd DIR] [--thinking off|minimal|low|medium|high|xhigh]
-                 [--max-turns N] [--request-id ID] [--profile baseline|shell|editable]
+                 [--max-turns N] [--request-id ID] [--profile baseline|shell|editable|freehand]
   pi-freehand resume --session DIR
   pi-freehand inspect --session DIR
   pi-freehand transcript --session DIR
@@ -21,7 +21,8 @@ returns the existing submission. Resume never resubmits the input.
 SIGINT/SIGTERM pause unfinished work for resume. After a hard crash, allow 30s
 for the session writer lock to expire. Shell commands run with your permissions.
 Profiles: baseline (four coding tools), shell (Bash), editable (experimental
-Bash + guarded editable context). The meter is not implemented.
+Bash + guarded editable context), freehand (adds meter, images, head/tail
+output, and one edit-specific provider-rejection rollback).
 context-restore archives the file and restores the committed working view;
 it does not reset immutable history or roll back a provider-rejected revision.
 `;
@@ -71,6 +72,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const host = await SessionHost.open({
     directory: values.session, models, existing: command !== 'run',
     ...(config ? { config } : {}),
+    onMeter: (line) => process.stderr.write(`${line}\n`),
     onReport: (report) => process.stderr.write(`[runtime] ${report.kind}: ${String(report.error)}\n`),
   });
   let interrupted = 0;

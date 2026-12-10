@@ -50,16 +50,25 @@ explicit offline archive-and-restore, and draining final exports. Real child-pro
 SIGKILL tests cover all three export checkpoints with SQLite and a durable boundary
 task. A loopback HTTP test exercises the real OpenAI adapter; it is not a live LLM.
 
-**Full `freehand` remains unavailable.** Remaining work includes the meter, new image
-normalization, automatic provider-schema rejection rollback/failed-run continuation,
-more crash/platform qualification, and output-policy parity (Bash currently retains
-a bounded tail rather than FreeHand's head/tail). Existing opaque content may be
-preserved/removed, not rewritten. Provider switching, mid-history system changes,
-and detached/concurrent file edits are unsupported. These are explicit limits,
-not claims of unrestricted upstream history editing.
+## FreeHand core layer implemented
 
-No paid model calls were made for this slice. The user's earlier successful live
-shell smoke test verifies the shell profile, not this new editable-context profile.
+`--profile freehand` now builds on that bridge with an idempotent working-context
+meter, new inline image decoding/fitting through Pi's public Photon API,
+40,000-character head/tail Bash output, and one conservative provider-rejection
+rollback per session. A rollback intent is exported before continuation admission;
+the admission and recovery pointer commit together. Failed submissions/usage remain
+immutable. Resume follows the continuation without duplicating user input.
+
+SIGKILL cases now also cover metered boundaries and rollback export intents. A
+loopback OpenAI adapter test transmits an image, receives HTTP 400 content validation,
+and verifies the restored request and paired tool result. These are credential-free
+transport/runtime tests, not paid model-quality tests.
+
+See [the parity table and operational limits](freehand-parity.md). The port is not
+an implementation of the entire upstream interactive CLI or its broad repair/retry
+policies. One input per session, normalized guarded history, foreground edits and
+explicit failures remain intentional limits. In-flight provider interruption and
+billing remain ambiguous; retries are not exactly-once.
 
 ## Operational caveats
 

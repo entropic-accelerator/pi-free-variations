@@ -12,7 +12,7 @@ const header = (message: unknown): string => {
 };
 
 /** Conservative format: new text user summaries; existing assistant/tool metadata and opaque parts only. */
-export function validateEdit(value: unknown, exported: ContextEnvelope): HistoryMessage[] {
+export function validateEdit(value: unknown, exported: ContextEnvelope, allowNewImages = false): HistoryMessage[] {
   if (!record(value) || Object.keys(value).sort().join(',') !== 'baseRevision,exportId,messages,version' ||
     value.version !== 1 || value.baseRevision !== exported.baseRevision || value.exportId !== exported.exportId) {
     fail('stale or invalid envelope; preserve version, baseRevision and exportId');
@@ -31,6 +31,8 @@ export function validateEdit(value: unknown, exported: ContextEnvelope): History
     for (const part of message.content) {
       if (!record(part)) fail('invalid content part');
       if (part.type === 'text' && typeof part.text === 'string' && Object.keys(part).sort().join(',') === 'text,type') continue;
+      if (allowNewImages && message.role === 'user' && part.type === 'image' && typeof part.data === 'string' &&
+        typeof part.mimeType === 'string' && Object.keys(part).sort().join(',') === 'data,mimeType,type') continue;
       // Preserve opaque signed text, thinking, calls and images verbatim, or remove them.
       // User images may be moved between user messages, but no new images are accepted yet.
       const candidates = message.role === 'user' ? original.filter((m) => m.role === 'user') : sources;

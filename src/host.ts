@@ -12,6 +12,9 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { configHash, hash, RUNTIME, runtimeFor, type RunConfig } from './config.js';
 import { createRequestGuard } from './freehand/request-guard.js';
+import { createFreehandProfile } from './profiles/freehand.js';
+import { MeterDoc } from './freehand/meter.js';
+import { RecoveryDoc, rejectsEditedHistory } from './freehand/recovery.js';
 import { createEditableProfile } from './profiles/editable.js';
 import type { ContextBridge } from './freehand/context-bridge.js';
 import { createShellProfile } from './profiles/shell.js';
@@ -40,6 +43,7 @@ export type OpenHostOptions = {
   // Required to create, optional on resume. When supplied on reopen, must match exactly.
   config?: RunConfig;
   existing?: boolean;
+  onMeter?: (line: string) => void;
   onReport?: (report: Report) => void;
 };
 
@@ -82,12 +86,17 @@ export class SessionHost {
         return { harness, root };
       }, guard);
       registry.install(editable.extension);
+      const freehand = createFreehandProfile(directory, () => {
+        if (!harness || !root) throw new Error('Host context is not initialized.');
+        return { harness, root };
+      }, guard, options.onMeter);
+      registry.install(freehand.extension);
       harness = await Harness.open(storage, {
         models: guard.models, registry,
         env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? process.cwd() }),
         settings: () => ({
           extensions: baselineExtensions,
-          compaction: RUNTIME.compaction, retry: activeProfile === 'editable' ? { ...RUNTIME.retry, enabled: false } : RUNTIME.retry,
+          compaction: RUNTIME.compaction, retry: activeProfile === 'editable' || activeProfile === 'freehand' ? { ...RUNTIME.retry, enabled: false } : RUNTIME.retry,
           toolExecution: RUNTIME.toolExecution,
         }),
         ...(options.onReport ? { onReport: options.onReport } : {}),
@@ -115,8 +124,8 @@ export class SessionHost {
         schemaVersion: 1, createdAt: new Date().toISOString(), config,
         configHash: configHash(config), runtime: runtimeFor(config),
       };
-      const extensions = config.profile === 'editable' ? [editable.extension] : config.profile === 'shell' ? [shell] : baselineExtensions;
-      const tools = config.profile === 'editable' ? editable.extension.tools! : config.profile === 'shell' ? shell.tools! : CodingTools.tools!;
+      const extensions = config.profile === 'freehand' ? [freehand.extension] : config.profile === 'editable' ? [editable.extension] : config.profile === 'shell' ? [shell] : baselineExtensions;
+      const tools = config.profile === 'freehand' ? freehand.extension.tools! : config.profile === 'editable' ? editable.extension.tools! : config.profile === 'shell' ? shell.tools! : CodingTools.tools!;
       root = await harness.root(context, {
         agent: {
           model: { provider: config.provider, modelId: config.model },
@@ -128,7 +137,7 @@ export class SessionHost {
       });
       // A foreign/non-initialized root must not silently acquire host state on reopen.
       if (!(await harness.snapshot(HostDoc, root.id, context))?.manifest) throw new Error('Session has an unrecognized root.');
-      return new SessionHost(directory, harness, root, manifest, release, config.profile === 'editable' ? editable.bridge : undefined);
+      return new SessionHost(directory, harness, root, manifest, release, config.profile === 'freehand' ? freehand.bridge : config.profile === 'editable' ? editable.bridge : undefined);
     } catch (error) {
       try {
         if (harness) await harness.close(context);
@@ -159,14 +168,25 @@ export class SessionHost {
   async wait() {
     const input = (await this.harness.snapshot(HostDoc, this.root.id, context))?.input;
     if (!input) throw new Error('Session has no submitted input. Use run first.');
-    const submission = await this.harness.submission(input.submissionId, context);
+    const full = this.manifest.config.profile === 'freehand';
+    const continuation = full ? await this.editableContext!.resumeRecovery(context) : undefined;
+    let submission = await this.harness.submission(continuation ?? input.submissionId, context);
     if (!submission) throw new Error('Stored submission is missing.');
-    const settled = await submission.wait(context);
+    let settled = await submission.wait(context);
     // A submission can settle before afterRun tasks finish. Drain before exporting/closing.
     await this.root.waitForIdle(context);
-    if (settled.status === 'done') await this.editableContext?.sync(undefined, context);
+    if (full && settled.status === 'unanswered' && settled.reason === 'model_error' && rejectsEditedHistory(String(settled.detail ?? ''))) {
+      const next = await this.editableContext!.rollback(settled.id, context);
+      if (next) {
+        submission = await this.harness.submission(next, context);
+        if (!submission) throw new Error('Recovery continuation is missing.');
+        settled = await submission.wait(context);
+        await this.root.waitForIdle(context);
+      }
+    }
+    if (settled.status === 'done') await this.editableContext?.sync(undefined, context, full ? settled.answer : undefined);
     let answer = '';
-    if (settled.status === 'done' && settled.type === 'input') {
+    if (settled.status === 'done' && (settled.type === 'input' || settled.type === 'continue')) {
       const entry = await this.root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
       answer = (entry?.model ?? []).flatMap((message) => message.role === 'assistant'
         ? message.content.flatMap((part) => part.type === 'text' ? [part.text] : []) : []).join('\n');
@@ -188,6 +208,10 @@ export class SessionHost {
   async inspect() {
     return {
       manifest: this.manifest,
+      ...(this.manifest.config.profile === 'freehand' ? {
+        meter: await this.harness.snapshot(MeterDoc, this.root.id, context),
+        recovery: await this.harness.snapshot(RecoveryDoc, this.root.id, context),
+      } : {}),
       ...(this.editableContext ? { editableContext: await this.editableContext.state(context) } : {}),
       input: (await this.harness.snapshot(HostDoc, this.root.id, context))?.input ?? null,
       pending: await this.harness.inspect(context),

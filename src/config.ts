@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DEFAULT_COMPACTION_POLICY, DEFAULT_RETRY_POLICY } from '@earendil-works/pi-durable';
+import { FREEHAND_PROMPT } from './freehand/prompt.js';
+import { FREEHAND_SHELL_DESCRIPTION } from './freehand/bash.js';
 import { EDITABLE_PROMPT } from './profiles/editable.js';
 import { SHELL_PROMPT } from './profiles/shell.js';
 import { SHELL_DESCRIPTION, SHELL_PARAMETERS } from './freehand/bash.js';
@@ -10,7 +12,7 @@ import { BASELINE_PROMPT } from './profiles/baseline.js';
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type ThinkingLevel = typeof THINKING_LEVELS[number];
 export type RunConfig = {
-  profile: 'baseline' | 'shell' | 'editable';
+  profile: 'baseline' | 'shell' | 'editable' | 'freehand';
   provider: string;
   model: string;
   cwd: string;
@@ -27,8 +29,8 @@ export type ConfigInput = {
 };
 
 export async function resolveConfig(input: ConfigInput): Promise<RunConfig> {
-  if (input.profile !== undefined && !['baseline', 'shell', 'editable'].includes(input.profile)) {
-    throw new Error('Supported profiles are baseline, shell and editable (experimental); the full FreeHand profile is not ready.');
+  if (input.profile !== undefined && !['baseline', 'shell', 'editable', 'freehand'].includes(input.profile)) {
+    throw new Error('Supported profiles are baseline, shell, editable and freehand.');
   }
   if (!input.provider.trim() || !input.model.trim()) throw new Error('Provider and model must be nonempty.');
   const thinking = input.thinking ?? 'off';
@@ -62,6 +64,13 @@ export const RUNTIME = {
 
 export function runtimeFor(config: RunConfig) {
   if (config.profile === 'baseline') return RUNTIME;
+  if (config.profile === 'freehand') return {
+    ...RUNTIME, promptHash: hash(FREEHAND_PROMPT), contextFormatVersion: 1, requestGuardVersion: 1,
+    meterVersion: 1, imagePolicyVersion: 1, providerRollback: 'one-content-rejection-per-session',
+    toolSchemaHash: hash(JSON.stringify({ description: FREEHAND_SHELL_DESCRIPTION, parameters: SHELL_PARAMETERS })),
+    tools: ['bash'], compaction: { ...RUNTIME.compaction, enabled: false },
+    retry: { ...RUNTIME.retry, enabled: false }, toolExecution: 'sequential' as const, disableContinuation: true,
+  };
   if (config.profile === 'editable') return {
     ...RUNTIME, promptHash: hash(EDITABLE_PROMPT), contextFormatVersion: 1, requestGuardVersion: 1,
     toolSchemaHash: hash(JSON.stringify({ description: SHELL_DESCRIPTION, parameters: SHELL_PARAMETERS })),

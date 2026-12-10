@@ -2,6 +2,9 @@
 
 The `editable` profile adds durable working history to the existing Bash loop.
 It is a functional intermediate profile, **not a claim of full FreeHand parity**.
+The newer [`freehand` profile](freehand-parity.md) builds on this bridge and adds
+a meter, new-image support, head/tail output, and bounded provider-rejection rollback.
+The limitations below describe `editable` unless stated otherwise.
 The `baseline` and `shell` request policies and configuration hashes are unchanged.
 Experiment 001's historical request-only fixture and results are unchanged.
 
@@ -161,5 +164,5 @@ claim power-loss/filesystem durability on every platform. The host's existing
 Still outside this slice: the meter, adding/normalizing new images, automatic
 provider-schema rejection rollback, interactive CLI follow-up input, provider/model
 switching, detached context writers, cross-platform crash qualification, and paired
-live-model effectiveness measurements. `--profile freehand` remains unavailable
-until the remaining fidelity decisions are made.
+live-model effectiveness measurements. These features are not enabled retroactively in `editable`; see the
+[new FreeHand layer and remaining parity limits](freehand-parity.md).
