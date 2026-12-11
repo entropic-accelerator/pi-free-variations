@@ -1,7 +1,8 @@
 /** Isolated v2 editing API. No storage writes, request hooks or profile registration. */
 import type { ContextEdit, ContextView, ConversationId, EntryId } from '@earendil-works/pi-durable';
-import type { Message } from '@earendil-works/pi-ai';
+import type { Api, Message, Model } from '@earendil-works/pi-ai';
 import { EditValidationError, validateHistoryMessage, validatePairs, type HistoryMessage } from './context-format.js';
+import { normalizeNewImages } from './images.js';
 import { canonical, fingerprint, jsonCopy } from './json.js';
 
 type Binding = { conversationId: ConversationId; baseEntry: EntryId; baseRevision: number; exportId: string };
@@ -85,7 +86,7 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
   validateOrder(projected.map(x => x.message));
   const file: File = { ...header, items: jsonCopy(projected) };
 
-  function compile(value: unknown): ContextEdit[] {
+  function validateCandidate(value: unknown, allowNewImages = false): Item[] {
     if (!object(value)) throw new EditValidationError('native edit: expected a versioned file');
     const { items, ...candidateHeader } = value;
     if (canonical(candidateHeader) !== canonical(header) || !Array.isArray(items)) throw new EditValidationError('native edit: stale or invalid envelope');
@@ -97,16 +98,30 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
       const source = ref === null ? undefined : refs.get(ref);
       if (ref !== null && (!source || seen.has(ref))) fail('unknown, stale or duplicate reference');
       if (ref !== null) seen.add(ref);
-      validateHistoryMessage(message, source ? [source.message] : []);
+      validateHistoryMessage(message, source ? [source.message] : [], allowNewImages);
       if (source) {
         const { content: _a, ...oldHeader } = source.message, { content: _b, ...newHeader } = message;
-        if (canonical(oldHeader) !== canonical(newHeader) || canonical(opaque(source.message)) !== canonical(opaque(message))) {
+        // A retained user item may gain new plain images, but may not rewrite, drop or
+        // reorder its existing opaque parts. Extra signed text is not an image import.
+        const oldParts = opaque(source.message), newParts = opaque(message);
+        let matched = 0;
+        const preserved = allowNewImages && message.role === 'user'
+          ? newParts.every(part => {
+              if (matched < oldParts.length && canonical(part) === canonical(oldParts[matched])) { matched++; return true; }
+              return part.type === 'image';
+            }) && matched === oldParts.length
+          : canonical(oldParts) === canonical(newParts);
+        if (canonical(oldHeader) !== canonical(newHeader) || !preserved) {
           fail('protected metadata, signatures and calls must be preserved on retained items');
         }
       }
       return { ref, message };
     });
     validateOrder(requested.map(x => x.message));
+    return requested;
+  }
+  function compileRequested(requested: Item[]): ContextEdit[] {
+    const seen = new Set(requested.map(i => i.ref));
     if (canonical(requested) === canonical(projected)) return [];
     if (requested.length && !entries.length) fail('no editable entry can anchor the insertion');
     // The *requested* order was checked above. Physically keep parallel results in
@@ -161,5 +176,35 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
       return bucket.length ? [{ target: e.id, action: 'replace', messages: jsonCopy(bucket.map(x => x.message)) }] : [{ target: e.id, action: 'omit' }];
     });
   }
-  return { file, compile };
+  function compile(value: unknown): ContextEdit[] {
+    return compileRequested(validateCandidate(value));
+  }
+  // Fit only newly supplied image bytes. Inherited opaque content is already validated
+  // against its own effective slot; it is not a global allowlist for another slot.
+  async function compileWithImages(value: unknown, modelForBranch: () => Promise<Model<Api>>): Promise<ContextEdit[]> {
+    const requested = validateCandidate(value, true);
+    let model: Model<Api> | undefined;
+    for (const item of requested) {
+      const m = item.message;
+      if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+      const source = item.ref === null ? undefined : refs.get(item.ref)?.message;
+      const prior = new Map<string, number>();
+      for (const p of source && Array.isArray(source.content) ? source.content : []) {
+        if (p.type === 'image') { const k = canonical(p); prior.set(k, (prior.get(k) ?? 0) + 1); }
+      }
+      const content: typeof m.content = [];
+      for (const p of m.content) {
+        if (p.type !== 'image') { content.push(p); continue; }
+        const k = canonical(p), n = prior.get(k) ?? 0;
+        if (n > 0) { prior.set(k, n - 1); content.push(p); continue; }
+        model ??= await modelForBranch();
+        const [fitted] = await normalizeNewImages([{ ...m, content: [p] }], [], model);
+        if (!fitted || fitted.role !== 'user' || !Array.isArray(fitted.content)) throw new Error('Image normalizer returned no content');
+        content.push(...fitted.content);
+      }
+      item.message = { ...m, content };
+    }
+    return compileRequested(requested);
+  }
+  return { file, compile, compileWithImages };
 }
