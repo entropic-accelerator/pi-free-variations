@@ -3,6 +3,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, defineDocFamily, LiveDoc, type Conversation, type ConversationId,
   type EntryId, type Harness, type SubmissionId } from '@earendil-works/pi-durable';
 import { NativeEditWriter } from './native-edit-writer.js';
+import { verifyRounds } from './native-boundary-receipts.js';
 import { fingerprint } from './json.js';
 
 type Action = { kind: 'input'; text: string } | { kind: 'continue' };
@@ -65,6 +66,18 @@ export class NativeAdmission {
     if (head?.id && !head.finished) {
       if ((await this.h.snapshot(LiveDoc, c.id, ctx))?.run) throw new Error('Conversation is busy; resume the existing request');
       await this.wait(ctx, c, head.id);
+    }
+    // A new admission must not turn a failed tool boundary into an approved
+    // one by starting a new run with a new first entry and zero turns. On an
+    // explicitly forked branch the parent run is not a child submission.
+    const failed = (await this.h.snapshot(LiveDoc, c.id, ctx))?.runFailure;
+    if (head?.id && failed?.inputs.includes(head.id)) {
+      const first = head.base !== null ? (head.base + 1) as EntryId : failed.first;
+      const cutoff = await c.commit(tx => tx.latestEntryId(c.id), ctx);
+      if (first !== undefined && cutoff !== undefined && first <= cutoff) {
+        await verifyRounds({ conversationId: c.id, entries: c.entries.bind(c), snapshot: this.h.snapshot.bind(this.h) },
+          ctx, first, cutoff, undefined);
+      }
     }
     const w = new NativeEditWriter(this.sessionDir, c);
     // Idempotent pre-admission commit. Pi forbids admit after appendEntry in one tx.
