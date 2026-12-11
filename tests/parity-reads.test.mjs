@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { ConversationTranscript, createRegistry, Harness, ROOT_CONVERSATION_ID as root } from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { NativeHost } from '../src/native-host.js';
+import { runNativeCli } from '../src/native-cli.js';
+
+// Use two disposable SQLite files with the same initial root/config, never the same live DB.
+// Raw API writes are fixture setup, NOT a claim that NativeHost exposes passive append.
+let dir, preview, stock, oracle, ids;
+const user = content => ({role:'user', content, timestamp:1});
+const ownerless = {ownership:{kind:'ownerless'}};
+const raw = async db => Harness.open(await openNodeSqliteStorage(db), {registry:createRegistry(), models:createModels()}, ctx);
+const fork = async (h,c,at) => (await (await h.conversation(c,ctx)).fork(at,ownerless,ctx)).id;
+const seed = async h => {
+  const c = await h.conversation(root,ctx);
+  return c.commit(async tx => {
+    const add = draft => tx.appendEntry(root,draft);
+    const a = await add({kind:'pi.user',model:[user('long'),user('sibling')]});
+    // Cross the host's internal page size (128), including at a fork-owned read.
+    for (let n=0;n<133;n++) await add({kind:'fixture.note',data:{n}});
+    const before = await add({kind:'pi.user',model:[user('prune me')]});
+    const edit = await add({kind:'fixture.edit',edits:[{action:'replace',target:a.id,messages:[user('short'),user('sibling')]},{action:'omit',target:before.id}]});
+    const later = await add({kind:'pi.user',model:[user('parent only')]});
+    return {a:a.id,before:before.id,edit:edit.id,later:later.id};
+  },ctx);
+};
+const append = async (h,id,contents) => {
+  const c=await h.conversation(id,ctx);
+  return c.commit(async tx=>{const rows=[]; for(const text of contents) rows.push(await tx.appendEntry(id,{kind:'pi.user',model:[user(text)]})); return rows;},ctx);
+};
+async function hostDo(readOnly,fn){
+  const host=await NativeHost.open(preview,{readOnly});
+  try{return await fn(host);}finally{await host.close();}
+}
+async function pageAll(c,query={},limit=13){
+  const rows=[];let cursor;
+  do{const p=await c.entries(query,limit,cursor,ctx); rows.push(...p.items); cursor=p.next;}while(cursor!==undefined);
+  return rows;
+}
+beforeEach(async()=>{
+  dir=await mkdtemp(join(tmpdir(),'parity-reads-'));preview=join(dir,'preview');stock=join(dir,'stock.sqlite');
+  const h=await NativeHost.open(preview,{create:{workspace:dir,model:'openai/gpt-6-sol',baseUrl:'http://127.0.0.1:9/v1'}});await h.close();
+  // Copy only AFTER the host closes and SQLite checkpoints the new database.
+  const db=join(preview,'native.sqlite');await cp(db,stock);
+  oracle=await raw(stock);
+  const setup=await raw(db);
+  try{ids=await seed(oracle);expect(await seed(setup)).toEqual(ids);}finally{await setup.close(ctx);}
+});
+afterEach(async()=>{try{await oracle?.close(ctx);}finally{await rm(dir,{force:true,recursive:true});}});
+
+it('matches stock entry scans, historical context and visible ancestor forks; public reader aggregates rather than pages',async()=>{
+  const c=await oracle.conversation(root,ctx);
+  const ascending=await pageAll(c,{order:'ascending'});
+  expect(ascending).toHaveLength(137);
+  const descending=await pageAll(c,{});
+  expect(descending).toEqual([...ascending].reverse()); // stock's default order
+  const so=await fork(oracle,root,ids.edit);
+  const po=await hostDo(false,async h=>(await h.fork(root,ids.edit)).conversationId);
+  const sc=await oracle.conversation(so,ctx);
+  const [stockChildOwn]=await append(oracle,so,['child only']);
+  const setup=await raw(join(preview,'native.sqlite'));let previewChildOwn;
+  try{[previewChildOwn]=await append(setup,po,['child only']);}finally{await setup.close(ctx);}
+  const sg=await fork(oracle,so,ids.before);
+  const pg=await hostDo(false,async h=>(await h.fork(po,ids.before)).conversationId);
+  await hostDo(true,async h=>{
+    const hostRows=(await h.transcript(root)).entries;
+    expect(hostRows).toEqual(ascending);
+    // Explicit upper bound and native inclusive range, even when it falls inside a host page.
+    expect((await h.transcript(root,ids.before)).entries).toEqual(await pageAll(c,{maxEntryId:ids.before,order:'ascending'}));
+    expect((await h.transcript(po,ids.edit)).entries).toEqual(await pageAll(sc,{maxEntryId:ids.edit,order:'ascending'}));
+    expect((await h.transcript(po)).entries.at(-1)).toEqual(previewChildOwn);
+    expect((await h.transcript(po)).entries.slice(0,-1)).toEqual((await pageAll(sc,{order:'ascending'})).slice(0,-1));
+    const grand=await oracle.conversation(sg,ctx);
+    expect((await h.transcript(pg)).entries).toEqual(await pageAll(grand,{order:'ascending'}));
+    for (const [native,hostId,point,expected] of [
+      [c,root,ids.before,['long','sibling','prune me']], [c,root,ids.edit,['short','sibling']],
+      [sc,po,ids.before,['long','sibling','prune me']], [sc,po,undefined,['short','sibling','child only']],
+      [grand,pg,undefined,['long','sibling','prune me']], [c,root,undefined,['short','sibling','parent only']],
+    ]){
+      const stockView=await native.context(ctx,point===undefined?{}:{at:point});
+      expect(stockView.messages).toEqual(expected.map(user));
+      expect((await h.context(hostId,point)).messages).toEqual(stockView.messages);
+    }
+    // Immutable raw model contribution survives even after replacement.
+    expect(hostRows.find(x=>x.id===ids.a)?.model).toEqual([user('long'),user('sibling')]);
+    await expect(sc.context(ctx,{at:ids.later})).rejects.toThrow(/not visible/);
+    await expect(h.context(po,ids.later)).rejects.toThrow(/not visible/);
+    await expect(h.transcript(po,ids.later)).rejects.toThrow(/not visible/);
+    await expect(grand.context(ctx,{at:stockChildOwn.id})).rejects.toThrow(/not visible/);
+    await expect(h.context(pg,previewChildOwn.id)).rejects.toThrow(/not visible/);
+  });
+  await expect(fork(oracle,so,ids.later)).rejects.toThrow(/not visible/);
+  await hostDo(false,h=>expect(h.fork(po,ids.later)).rejects.toThrow(/not visible/));
+  // Explicitly repro API/CLI gap. A correct full ascending scan is NOT cursor/order/filter parity.
+  await expect(runNativeCli(['transcript','--session',preview,'--conversation',String(po),'--order','descending'])).rejects.toThrow(/Unknown option/);
+});
+
+it('stock fork watch rolls a bounded window and fills reconnect gaps; preview snapshot is not a watch',async()=>{
+  const so=await fork(oracle,root,ids.edit), sc=await oracle.conversation(so,ctx);
+  const po=await hostDo(false,async h=>(await h.fork(root,ids.edit)).conversationId);
+  const t=new ConversationTranscript((q,n,context)=>sc.entries(q,n,undefined,context),{pageSize:8});
+  const watch=await sc.watch(ctx,{min:2,max:3});
+  const prefix=await pageAll(sc,{order:'ascending'});
+  expect(watch.value.entries).toEqual(prefix.slice(-2));expect(watch.value.before).toBe(prefix.at(-3).id);
+  t.merge(watch.value);
+  let resolve;
+  const delivered=new Promise(r=>{resolve=r;});
+  watch.start(async frame=>{if(frame.kind==='value' && frame.value.entries.at(-1)?.model?.[0]?.content==='live2')resolve(frame.value);});
+  let live;
+  try{
+    await append(oracle,so,['live1','live2']);live=await delivered;
+    expect(live.entries.map(x=>x.model[0].content)).toEqual(['live1','live2']);expect(live.before).toBe(ids.edit);
+    t.merge(live);
+  }finally{await watch.stop();}
+  const extra=['gap1','gap2','gap3','gap4','gap5'];await append(oracle,so,extra);
+  const resumed=await sc.watch(ctx,{...t.resume,min:2,max:3});
+  try{
+    expect(resumed.value.entries.map(x=>x.model[0].content)).toEqual(['gap4','gap5']);
+    let view=t.merge(resumed.value);const gap=view.items.find(x=>x.kind==='gap');expect(gap).toBeDefined();
+    view=await t.fillGap(gap,ctx);
+    while(view.items[0]?.kind==='earlier')view=await t.loadEarlier(ctx);
+    expect(view.items.map(x=>x.entry)).toEqual(await pageAll(sc,{order:'ascending'}));
+  }finally{await resumed.stop();}
+  const setup=await raw(join(preview,'native.sqlite'));
+  try{await append(setup,po,['live1','live2']);await append(setup,po,extra);}finally{await setup.close(ctx);}
+  // Compare the complete public host snapshot; this cannot deliver updates/gaps to a live consumer.
+  const rows=await hostDo(true,async h=>(await h.transcript(po)).entries);
+  expect(rows.slice(0,prefix.length)).toEqual(prefix);
+  expect(rows.slice(prefix.length).map(x=>x.model)).toEqual(['live1','live2',...extra].map(x=>[user(x)]));
+  await expect(runNativeCli(['watch','--session',preview,'--conversation',String(po)])).rejects.toThrow(/Native FreeHand/);
+  expect('watch' in NativeHost.prototype).toBe(false);
+});
