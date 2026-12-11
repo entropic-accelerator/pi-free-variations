@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { Models } from '@earendil-works/pi-ai/models';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineDoc,
@@ -106,6 +107,7 @@ export class NativeEditWriter {
     private readonly directory: string,
     private readonly conversation: Conversation,
     private readonly checkpoint?: (point: WriterCheckpoint) => void,
+    private readonly models?: Pick<Models, 'getModel'>,
   ) {
     this.path = nativeFilePath(directory, conversation.id);
   }
@@ -251,7 +253,13 @@ export class NativeEditWriter {
             throw new EditValidationError('Expected valid UTF-8 JSON');
           throw err;
         }
-        edits = trusted.compile(candidate);
+        const models = this.models;
+        edits = models ? await trusted.compileWithImages(candidate, async () => {
+          const ref = (await c.agent(ctx)).model;
+          const model = ref && models.getModel(ref.provider, ref.modelId);
+          if (!model) throw new Error('Native branch model unavailable for image normalization');
+          return model;
+        }) : trusted.compile(candidate);
       }
       catch (error) {
         if (invalid !== 'archive-and-keep' || !(error instanceof EditValidationError)) throw error;
