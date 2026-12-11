@@ -12,6 +12,7 @@ import {
   type EntryId,
   type EntryRecord,
 } from '@earendil-works/pi-durable';
+import { EditValidationError } from './context-format.js';
 import { exportNativeContext } from './native-edit-compiler.js';
 import { archiveRejectedFile, byteHash, nativeFilePath, publishNativeFile } from './native-export-file.js';
 import { canonical, jsonCopy } from './json.js';
@@ -170,6 +171,9 @@ export class NativeEditWriter {
   async requireExport(ctx: Context, cutoff: EntryId) {
     const s = await this.state(ctx);
     if (s.pending || s.lease?.baseEntry !== cutoff) throw new Error('No published export at prepared cutoff');
+    const expected = await this.snapshot(s.lease, ctx);
+    if (byteHash(await candidateBytes(this.path)) !== byteHash(canonical(expected.file) + '\n'))
+      throw new Error('Branch export changed outside an eligible edit boundary');
   }
   apply(ctx: Context, boundary: NativeBoundary, invalid: 'throw' | 'archive-and-keep' = 'throw'): Promise<EntryId> {
     const { operationId } = boundary,
@@ -196,11 +200,20 @@ export class NativeEditWriter {
       let edits: ContextEdit[], rejection: string | undefined;
       // Limit fallback to parsing/compiling the candidate, never a failed trusted read,
       // publication, freshness check, or storage operation. No invalid bytes become edits.
-      try { edits = trusted.compile(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
+      try {
+        let candidate: unknown;
+        try { candidate = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+        catch (err) {
+          if (err instanceof SyntaxError || (err instanceof TypeError && 'code' in err && err.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'))
+            throw new EditValidationError('Expected valid UTF-8 JSON');
+          throw err;
+        }
+        edits = trusted.compile(candidate);
+      }
       catch (error) {
-        if (invalid !== 'archive-and-keep') throw error;
+        if (invalid !== 'archive-and-keep' || !(error instanceof EditValidationError)) throw error;
         await archiveRejectedFile(this.path, bytes);
-        rejection = error instanceof Error ? error.message.slice(0, 256) : 'Invalid edit';
+        rejection = error.message.slice(0, 256);
         edits = [];
       }
       const exportId = randomUUID();

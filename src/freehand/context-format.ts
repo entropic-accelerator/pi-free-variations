@@ -3,7 +3,9 @@ import { canonical, jsonCopy } from './json.js';
 
 export type HistoryMessage = Exclude<Message, { role: 'system' }>;
 export type ContextEnvelope = { version: 1; baseRevision: number; exportId: string; messages: HistoryMessage[] };
-function fail(message: string): never { throw new Error(message); }
+/** A candidate violates a documented edit rule, not an internal or storage failure. */
+export class EditValidationError extends Error {}
+function fail(message: string): never { throw new EditValidationError(message); }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const header = (message: unknown): string => {
   if (!record(message)) return '';
