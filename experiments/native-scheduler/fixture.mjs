@@ -76,7 +76,7 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
   const approved = [], wire = [], adapter = [], edits = [], faultRounds = [];
   const sessionDir = await mkdtemp(join(tmpdir(), 'native-generation-'));
   const storage = await openNodeSqliteStorage(join(sessionDir, 'session.sqlite'));
-  let h, root, branch;
+  let h, root, branch, rejectedBytes;
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -102,7 +102,7 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
       return typeof v === 'function' ? v.bind(t) : v;
     } });
     const guard = createRequestGuard(tap);
-    const scheduler = createNativeScheduler({harness:()=>h,sessionDir,guard,models:guard.models,
+    const scheduler = createNativeScheduler({harness:()=>h,sessionDir,guard,
       onApproved({conversationId,cutoff,taskId}) { approved.push({conversationId,cutoff,taskId}); },
       faults: { receiptFault(boundary) {
         faultRounds.push(structuredClone(boundary));
@@ -126,7 +126,9 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
           file.items = file.items.filter(i => !['assistant','toolResult'].includes(i.message.role));
         }
         if (mode === 'invalid' && n === 2) item.ref = 'nonexistent-slot';
-        await writeFile(path, JSON.stringify(file));
+        const bytes = JSON.stringify(file);
+        if (mode === 'invalid' && n === 2) rejectedBytes = bytes;
+        await writeFile(path, bytes);
         edits.push(api.callId);
         return {};
       } });
@@ -150,6 +152,15 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
     assert.equal(adapter.length,count); assert.equal(approved.length,count);
     if (denied) assert.ok(faultRounds.some(b => b.assistant !== undefined && b.conversationId === branch.id), 'fault injection ran on the selected conversation');
     assert.deepEqual((await root.context(ctx)).messages, originalParent);
+    if (mode === 'invalid') {
+      const rows = (await branch.entries({order:'ascending'}, 128, undefined, ctx)).items;
+      const receipts = rows.filter(e=>e.kind === 'pi-freehand.native-edit');
+      assert.deepEqual(receipts.map(e=>e.data.outcome), ['accepted','invalid-kept']);
+      const kept = receipts[1];
+      assert.equal(kept.edits, undefined);
+      assert.match(kept.data.diagnostic, /reference/);
+      assert.equal(await readFile(join(sessionDir,'sessions',`${branch.id}`,'rejected',kept.data.importHash),'utf8'), rejectedBytes);
+    }
     for (let i=0;i<count;i++) {
       const {conversationId,cutoff} = approved[i];
       assert.equal(conversationId,branch.id);
