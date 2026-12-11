@@ -7,12 +7,13 @@ import type { Context } from '@earendil-works/chord/context';
 import {
   defineDoc,
   defineDocFamily,
+  type ContextEdit,
   type Conversation,
   type EntryId,
   type EntryRecord,
 } from '@earendil-works/pi-durable';
 import { exportNativeContext } from './native-edit-compiler.js';
-import { byteHash, nativeFilePath, publishNativeFile } from './native-export-file.js';
+import { archiveRejectedFile, byteHash, nativeFilePath, publishNativeFile } from './native-export-file.js';
 import { canonical, jsonCopy } from './json.js';
 
 type Lease = { baseEntry: EntryId; baseRevision: number; exportId: string };
@@ -145,12 +146,13 @@ export class NativeEditWriter {
   recover(ctx: Context) {
     return this.serial(() => this.finish(ctx));
   }
-  initialize(ctx: Context) {
+  initialize(ctx: Context, requiredCutoff?: EntryId) {
     return this.serial(async () => {
       const c = this.conversation;
       if (!(await this.state(ctx)).lease) {
         const last = await c.commit((tx) => tx.latestEntryId(c.id), ctx);
         if (last === undefined) throw new Error('Cannot export empty native conversation');
+        if (requiredCutoff !== undefined && last !== requiredCutoff) throw new Error('Prepared cutoff no longer current');
         const lease = { baseEntry: last, baseRevision: 0, exportId: randomUUID() };
         await this.snapshot(lease, ctx); // Reject unsupported initial views before recording intent.
         await c.commit(async (tx) => {
@@ -164,7 +166,12 @@ export class NativeEditWriter {
       await this.finish(ctx);
     });
   }
-  apply(ctx: Context, boundary: NativeBoundary): Promise<EntryId> {
+  /** Without this check a previous run's stale file might be offered to a tool on a new request. */
+  async requireExport(ctx: Context, cutoff: EntryId) {
+    const s = await this.state(ctx);
+    if (s.pending || s.lease?.baseEntry !== cutoff) throw new Error('No published export at prepared cutoff');
+  }
+  apply(ctx: Context, boundary: NativeBoundary, invalid: 'throw' | 'archive-and-keep' = 'throw'): Promise<EntryId> {
     const { operationId } = boundary,
       suffix = [...boundary.suffix];
     return this.serial(async () => {
@@ -186,7 +193,16 @@ export class NativeEditWriter {
       const bytes = await candidateBytes(this.path),
         digest = byteHash(bytes);
       const trusted = await this.snapshot(lease, ctx);
-      const edits = trusted.compile(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+      let edits: ContextEdit[], rejection: string | undefined;
+      // Limit fallback to parsing/compiling the candidate, never a failed trusted read,
+      // publication, freshness check, or storage operation. No invalid bytes become edits.
+      try { edits = trusted.compile(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
+      catch (error) {
+        if (invalid !== 'archive-and-keep') throw error;
+        await archiveRejectedFile(this.path, bytes);
+        rejection = error instanceof Error ? error.message.slice(0, 256) : 'Invalid edit';
+        edits = [];
+      }
       const exportId = randomUUID();
       await this.checkpoint?.('before-commit');
       const id = await c.commit(async (tx) => {
@@ -214,7 +230,8 @@ export class NativeEditWriter {
             baseRevision: lease.baseRevision,
             importHash: digest,
             suffix,
-            outcome: edits.length ? 'accepted' : 'unchanged',
+            outcome: rejection === undefined ? (edits.length ? 'accepted' : 'unchanged') : 'invalid-kept',
+            ...(rejection === undefined ? {} : { diagnostic: rejection }),
           },
         });
         op.entry = entry.id;
