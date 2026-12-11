@@ -1,7 +1,7 @@
 /** Branch-local publication only; no profile registration or SQLite writes. */
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 export function nativeFilePath(root: string, conversationId: number): string {
@@ -60,4 +60,20 @@ export async function publishNativeFile(root: string, conversationId: number, in
     await rename(tmp, path);
     checkpoint?.('after-rename');
   } finally { await unlink(tmp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+}
+
+/** Preserve rejected bytes before publishing a clean branch export. A temp + no-clobber
+ * link is restartable even if killed during the write. The private directory is host-owned. */
+export async function archiveRejectedFile(path: string, bytes: Buffer): Promise<void> {
+  const dir = join(dirname(path), 'rejected');
+  await ensureDirectory(dir);
+  const digest = byteHash(bytes), dest = join(dir, digest);
+  const tmp = join(dir, `.reject-${randomUUID()}.tmp`);
+  const f = await open(tmp, 'wx', 0o600);
+  try {
+    try { await f.writeFile(bytes); await f.sync(); } finally { await f.close(); }
+    try { await link(tmp, dest); } catch (err) {
+      if (!hasCode(err, 'EEXIST') || (await currentHash(dest)) !== digest) throw err;
+    }
+  } finally { await unlink(tmp).catch(e => { if (!hasCode(e, 'ENOENT')) throw e; }); }
 }

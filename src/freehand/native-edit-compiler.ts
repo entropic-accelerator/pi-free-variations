@@ -1,7 +1,7 @@
 /** Isolated v2 editing API. No storage writes, request hooks or profile registration. */
 import type { ContextEdit, ContextView, ConversationId, EntryId } from '@earendil-works/pi-durable';
 import type { Message } from '@earendil-works/pi-ai';
-import { validateHistoryMessage, validatePairs, type HistoryMessage } from './context-format.js';
+import { EditValidationError, validateHistoryMessage, validatePairs, type HistoryMessage } from './context-format.js';
 import { canonical, fingerprint, jsonCopy } from './json.js';
 
 type Binding = { conversationId: ConversationId; baseEntry: EntryId; baseRevision: number; exportId: string };
@@ -9,7 +9,7 @@ type Item = { ref: string | null; message: HistoryMessage };
 type File = Binding & { version: 2; items: Item[] };
 type Entry = { id: EntryId; zone: number; slots: Item[] };
 type Slot = { entry: number; ordinal: number; message: HistoryMessage };
-const fail = (message: string): never => { throw new Error(`native edit: ${message}`); };
+const fail = (message: string): never => { throw new EditValidationError(`native edit: ${message}`); };
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -58,7 +58,7 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
     if (!editable.has(e.kind)) fail('unrecognized model-bearing entry; cannot issue editable references');
     const entry = entries.length, slots: Item[] = [];
     for (const [slot, m] of messages.entries()) {
-      if (m.role === 'system') throw new Error('native edit: system content is host-owned');
+      if (m.role === 'system') throw new EditValidationError('native edit: system content is host-owned');
       const ref = fingerprint([header, e.conversationId, e.id, slot, m]);
       const message = jsonCopy(m);
       const item = { ref, message };
@@ -86,14 +86,14 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
   const file: File = { ...header, items: jsonCopy(projected) };
 
   function compile(value: unknown): ContextEdit[] {
-    if (!object(value)) throw new Error('native edit: expected a versioned file');
+    if (!object(value)) throw new EditValidationError('native edit: expected a versioned file');
     const { items, ...candidateHeader } = value;
-    if (canonical(candidateHeader) !== canonical(header) || !Array.isArray(items)) throw new Error('native edit: stale or invalid envelope');
+    if (canonical(candidateHeader) !== canonical(header) || !Array.isArray(items)) throw new EditValidationError('native edit: stale or invalid envelope');
     const seen = new Set<string>();
     const requested: Item[] = items.map((item: unknown) => {
-      if (!object(item) || Object.keys(item).sort().join(',') !== 'message,ref') throw new Error('native edit: invalid item');
+      if (!object(item) || Object.keys(item).sort().join(',') !== 'message,ref') throw new EditValidationError('native edit: invalid item');
       const { ref, message } = item;
-      if (ref !== null && typeof ref !== 'string') throw new Error('native edit: invalid reference');
+      if (ref !== null && typeof ref !== 'string') throw new EditValidationError('native edit: invalid reference');
       const source = ref === null ? undefined : refs.get(ref);
       if (ref !== null && (!source || seen.has(ref))) fail('unknown, stale or duplicate reference');
       if (ref !== null) seen.add(ref);
