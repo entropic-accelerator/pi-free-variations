@@ -38,6 +38,16 @@ it.each(cases)('reopens SQLite after SIGKILL (%s) and recovers exactly once', as
     // Before any replay the native edit and its receipt are either both present or both absent.
     expect(extras(await rows())).toHaveLength(point === 'before-commit' ? 0 : 1);
     expect(await currentUserText()).toEqual([point === 'before-commit' ? 'original' : 'accepted']);
+    const fileAtCrash = JSON.parse(await readFile(writer.path,'utf8'));
+    // Database commit and file replacement are distinct durability boundaries. The candidate
+    // and the installed export contain the same new text, but only the latter has fresh refs.
+    if (point === 'before-commit' || point === 'after-commit' || point === 'before-rename') {
+      expect(fileAtCrash.exportId).toBe(exportId);
+      expect(fileAtCrash.baseRevision).toBe(baseRevision);
+    } else {
+      expect(fileAtCrash.exportId).not.toBe(exportId);
+      expect(fileAtCrash.baseRevision).toBeGreaterThan(baseRevision);
+    }
     if (scenario === 'conflict') {
       // Another editor changed the file during the crash window. Never replace unknown bytes.
       const conflict = Buffer.from([0,255,13,10,17]);
