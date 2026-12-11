@@ -33,7 +33,7 @@ it.each(cases)('reopens SQLite after SIGKILL (%s) and recovers exactly once', as
     const root = await h.root(ctx);
     const writer = new NativeEditWriter(directory,root);
     const rows = async () => (await root.entries({order:'ascending'},100,undefined,ctx)).items;
-    const extras = (now: EntryRecord[]) => now.slice(originalEntries.length).filter(e => e.kind === 'pi-freehand.native-edit');
+    const extras = (now: readonly EntryRecord[]) => now.slice(originalEntries.length).filter(e => e.kind === 'pi-freehand.native-edit');
     const currentUserText = async () => (await root.context(ctx)).messages.flatMap(m => m.role === 'user' ? [m.content] : []);
     // Before any replay the native edit and its receipt are either both present or both absent.
     expect(extras(await rows())).toHaveLength(point === 'before-commit' ? 0 : 1);
