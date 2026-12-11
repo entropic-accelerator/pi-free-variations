@@ -1,5 +1,8 @@
 # Pi FreeHand
 
+For the separate local native-session preview (history, forks, input, continue and resume), see [Native host and CLI](docs/native-host-cli.md). It is not enabled by the default profile.
+
+
 An implementation of [FreeHand](https://github.com/microsoft/FreeHand) with Pi Durable.
 
 Why? FreeHand implements cognitive minimalism, meaning it eliminates as much LLM guidance as possible. Pi Durable offers runtime guarantees. It is operationally complex, but lives at the runtime layer and does not infect model context. Therefore, it is worthwhile to evaluate a cognitively minimalist harness running on with durable runtime guarantees.
