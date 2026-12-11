@@ -20,6 +20,7 @@ import {
   type HookApi,
   type TaskId,
 } from '@earendil-works/pi-durable';
+import { NativeAdmissionHead } from './native-admission.js';
 import { NativeEditWriter, type WriterCheckpoint } from './native-edit-writer.js';
 import type { RequestGuard } from './request-guard.js';
 import { jsonCopy } from './json.js';
@@ -209,10 +210,29 @@ export function createNativeScheduler(options: Options) {
           const native = await c.context(ctx, { at: cp.cutoff });
           if (!isDeepStrictEqual(native.messages, messages))
             return deny('context replaced before approval');
-          await verifyRounds(api, ctx, run.first, cp.cutoff, run.turns);
+          const admission = await api.snapshot(NativeAdmissionHead, conversationId, ctx);
+          if (admission?.id && (admission.finished || run.inputs.length !== 1 || run.inputs[0] !== admission.id))
+            return deny('run differs from native admission');
+          // A native continue may reuse a failed run's historical first entry. Only
+          // the new admission's rounds can own receipts for *this* submission.
+          const first = admission?.id && admission.base !== null
+            ? (admission.base + 1) as EntryId : run.first;
+          await verifyRounds(api, ctx, first !== undefined && first > cp.cutoff ? undefined : first, cp.cutoff, run.turns);
           // Never import file edits inside beforeRequest. Initial export pins the cutoff; the
           // writer must have published exactly the right view on subsequent preparations.
           await w.initialize(ctx, cp.cutoff);
+          if (admission?.id && run.turns === 0 && admission.base !== null) {
+            const sub = await options.harness().submission(admission.id, ctx);
+            const status = await sub?.status(ctx);
+            if (!status || status.conversationId !== conversationId || status.status !== 'placed') return deny('input not placed');
+            await w.advance(ctx, cp.cutoff, (base, rows) => {
+              if (base !== admission.base) return false;
+              const input = status.type === 'input';
+              if (input && (rows[0]?.id !== status.entry || rows[0].kind !== 'pi.user')) return false;
+              const setup = rows.slice(input ? 1 : 0);
+              return setup.length <= 1 && setup.every(e => e.kind === 'pi.system' && e.byTaskId === taskId);
+            });
+          }
           await w.requireExport(ctx, cp.cutoff);
           const identity = await api.snapshot(ProviderDoc, conversationId, ctx);
           if (!identity?.sessionId) return deny('missing provider identity');

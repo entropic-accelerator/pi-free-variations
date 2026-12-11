@@ -167,6 +167,49 @@ export class NativeEditWriter {
       await this.finish(ctx);
     });
   }
+  /** Move only an unchanged export over specified trusted native entries. This never
+   * imports file bytes or appends transcript edits; publication is still restartable. */
+  advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean) {
+    return this.serial(async () => {
+      await this.finish(ctx);
+      const c = this.conversation, { lease } = await this.state(ctx);
+      if (!lease) throw new Error('No export to advance');
+      if (lease.baseEntry === cutoff) return;
+      const next = { baseEntry: cutoff, baseRevision: lease.baseRevision + 1, exportId: randomUUID() };
+      await this.snapshot(next, ctx); // Do not bind an unrenderable target.
+      const expected = byteHash(canonical((await this.snapshot(lease, ctx)).file) + '\n');
+      if (byteHash(await candidateBytes(this.path)) !== expected)
+        throw new Error('Cannot refresh a changed branch file outside the import boundary');
+      await c.commit(async tx => {
+        const state = await tx.doc(State, c.id);
+        if (canonical(state.lease) !== canonical(lease) || state.pending || (await tx.latestEntryId(c.id)) !== cutoff)
+          throw new Error('Native head changed before export refresh');
+        // At most a user input and the prepared system baseline, or one terminal answer.
+        const page = await tx.scanEntries({ conversationId: c.id, minEntryId: lease.baseEntry, order: 'ascending' }, 4);
+        const rows = page.items.slice(1);
+        if (page.next !== undefined || page.items[0]?.id !== lease.baseEntry || rows.at(-1)?.id !== cutoff ||
+            rows.some(r => r.conversationId !== c.id || r.head !== undefined || r.edits !== undefined) ||
+            !allowed(lease.baseEntry, rows)) throw new Error('Unexpected history before branch refresh');
+        state.lease = next; state.pending = { replaceable: [expected] };
+      }, ctx);
+      await this.finish(ctx);
+    });
+  }
+  /** At native idle admission the caller, holding the session lock, may consume an
+   * edit at the current published head. Never overwrite changed bytes as a refresh. */
+  async reconcileIdle(ctx: Context, key: string) {
+    await this.recover(ctx);
+    const { lease } = await this.state(ctx);
+    if (!lease) return;
+    const latest = await this.conversation.commit(tx => tx.latestEntryId(this.conversation.id), ctx);
+    if (lease.baseEntry !== latest) throw new Error('Branch file is not based on the current native head');
+    const bytes = await candidateBytes(this.path);
+    if (byteHash(bytes) !== byteHash(canonical((await this.snapshot(lease, ctx)).file) + '\n')) {
+      await this.apply(ctx, { operationId: key, suffix: [] });
+      const bound = (await this.state(ctx)).lease!;
+      await this.requireExport(ctx, bound.baseEntry); // A replay must not discard a second edit.
+    }
+  }
   /** Without this check a previous run's stale file might be offered to a tool on a new request. */
   async requireExport(ctx: Context, cutoff: EntryId) {
     const s = await this.state(ctx);
