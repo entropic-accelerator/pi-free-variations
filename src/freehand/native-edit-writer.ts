@@ -171,7 +171,7 @@ export class NativeEditWriter {
   }
   /** Move only an unchanged export over specified trusted native entries. This never
    * imports file bytes or appends transcript edits; publication is still restartable. */
-  advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean) {
+  advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean, meter?: EntryId) {
     return this.serial(async () => {
       await this.finish(ctx);
       const c = this.conversation, { lease } = await this.state(ctx);
@@ -190,7 +190,8 @@ export class NativeEditWriter {
         const page = await tx.scanEntries({ conversationId: c.id, minEntryId: lease.baseEntry, order: 'ascending' }, 4);
         const rows = page.items.slice(1);
         if (page.next !== undefined || page.items[0]?.id !== lease.baseEntry || rows.at(-1)?.id !== cutoff ||
-            rows.some(r => r.conversationId !== c.id || r.head !== undefined || r.edits !== undefined) ||
+            rows.some(r => r.conversationId !== c.id || r.head !== undefined ||
+              (r.edits !== undefined && !(r.id === meter && r.kind === 'pi-freehand.native-meter'))) ||
             !allowed(lease.baseEntry, rows)) throw new Error('Unexpected history before branch refresh');
         state.lease = next; state.pending = { replaceable: [expected] };
       }, ctx);

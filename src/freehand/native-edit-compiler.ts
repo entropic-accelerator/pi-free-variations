@@ -14,7 +14,7 @@ const fail = (message: string): never => { throw new EditValidationError(`native
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-const editable = new Set(['pi.user', 'pi.assistant', 'pi.tool-result']);
+const editable = new Set(['pi.user', 'pi.assistant', 'pi.tool-result', 'pi-freehand.native-meter']);
 function opaque(message: HistoryMessage) {
   return typeof message.content === 'string' ? [] : message.content.filter(p => p.type !== 'text' || Object.keys(p).length !== 2);
 }
