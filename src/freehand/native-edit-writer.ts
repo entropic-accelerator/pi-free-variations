@@ -11,6 +11,7 @@ import {
   type Conversation,
   type EntryId,
   type EntryRecord,
+  type Tx,
 } from '@earendil-works/pi-durable';
 import { EditValidationError } from './context-format.js';
 import { exportNativeContext } from './native-edit-compiler.js';
@@ -191,6 +192,27 @@ export class NativeEditWriter {
             rows.some(r => r.conversationId !== c.id || r.head !== undefined || r.edits !== undefined) ||
             !allowed(lease.baseEntry, rows)) throw new Error('Unexpected history before branch refresh');
         state.lease = next; state.pending = { replaceable: [expected] };
+      }, ctx);
+      await this.finish(ctx);
+    });
+  }
+  /** One compensating edit, receipt and export intent commit together. The recovery
+   * coordinator independently verifies the terminal failure, originals and budget in append.
+   * Never overwrite a file the agent edited after the rejected dispatch. */
+  compensate(ctx: Context, cutoff: EntryId, failedHead: EntryId, append: (tx: Tx) => Promise<EntryId>) {
+    return this.serial(async () => {
+      await this.finish(ctx);
+      const c = this.conversation, { lease } = await this.state(ctx);
+      if (!lease || lease.baseEntry !== cutoff) throw new Error('Recovery export does not match rejected cutoff');
+      await this.requireExport(ctx, cutoff);
+      const digest = byteHash(canonical((await this.snapshot(lease, ctx)).file) + '\n');
+      await c.commit(async tx => {
+        const s = await tx.doc(State, c.id);
+        if (s.pending || canonical(s.lease) !== canonical(lease) || await tx.latestEntryId(c.id) !== failedHead)
+          throw new Error('Recovery base changed');
+        const id = await append(tx);
+        s.lease = { baseEntry: id, baseRevision: lease.baseRevision + 1, exportId: randomUUID() };
+        s.pending = { replaceable: [digest] };
       }, ctx);
       await this.finish(ctx);
     });

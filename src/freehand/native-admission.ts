@@ -4,6 +4,7 @@ import { defineDoc, defineDocFamily, LiveDoc, type Conversation, type Conversati
   type EntryId, type Harness, type SubmissionId } from '@earendil-works/pi-durable';
 import { NativeEditWriter } from './native-edit-writer.js';
 import { verifyRounds } from './native-boundary-receipts.js';
+import { recoverNativeFailure } from './native-recovery.js';
 import { fingerprint } from './json.js';
 
 type Action = { kind: 'input'; text: string } | { kind: 'continue' };
@@ -35,9 +36,18 @@ export class NativeAdmission {
     return (await c.fork(at as EntryId, { ownership: { kind: 'ownerless' } }, ctx)).id;
   }
   private async wait(ctx: Context, c: Conversation, id: SubmissionId) {
-    const sub = await this.h.submission(id, ctx);
+    let sub = await this.h.submission(id, ctx);
     if (!sub || (await sub.status(ctx)).conversationId !== c.id) throw new Error('Invalid branch submission pointer');
-    const result = await sub.wait(ctx);
+    let result = await sub.wait(ctx);
+    if (result.type !== 'write' && result.status === 'unanswered' && result.reason === 'model_error') {
+      const resumed = await recoverNativeFailure(this.h, c, new NativeEditWriter(this.sessionDir, c), id, result.detail, ctx);
+      if (resumed !== undefined) {
+        id = resumed;
+        sub = await this.h.submission(id, ctx);
+        if (!sub || (await sub.status(ctx)).conversationId !== c.id) throw new Error('Invalid recovery continuation');
+        result = await sub.wait(ctx);
+      }
+    }
     const head = await this.h.snapshot(NativeAdmissionHead, c.id, ctx);
     if (head?.id === id && !head.finished) {
       await c.waitForIdle(ctx);
