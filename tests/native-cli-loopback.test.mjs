@@ -36,7 +36,7 @@ const shellQuote = s => `'${s.replaceAll("'", "'\\''")}'`;
 function replaceUser(path, from, to) {
   // Exercise the CLI's real Bash tool. Edit only the selected user item, not other
   // messages (assistant tool arguments can themselves mention the old user text).
-  const code = `const fs=require('node:fs'); const [p,old,next]=process.argv.slice(1); const d=JSON.parse(fs.readFileSync(p,'utf8')); const i=d.items.find(({message:m}) => m.role==='user' && (m.content===old || (Array.isArray(m.content) && m.content.some(x=>x.text===old)))); if(!i) throw Error('user slot not found'); if(typeof i.message.content==='string') i.message.content=next; else i.message.content.find(x=>x.text===old).text=next; fs.writeFileSync(p,JSON.stringify(d));`;
+  const code = `const fs=require('node:fs'); const [expected,old,next]=process.argv.slice(1); const p=process.env.FREEHAND_CONTEXT; if(p!==expected) throw Error('wrong branch context path'); const d=JSON.parse(fs.readFileSync(p,'utf8')); const i=d.items.find(({message:m}) => m.role==='user' && (m.content===old || (Array.isArray(m.content) && m.content.some(x=>x.text===old)))); if(!i) throw Error('user slot not found'); if(typeof i.message.content==='string') i.message.content=next; else i.message.content.find(x=>x.text===old).text=next; fs.writeFileSync(p,JSON.stringify(d));`;
   return { command: [process.execPath, '-e', code, path, from, to].map(shellQuote).join(' ') };
 }
 
