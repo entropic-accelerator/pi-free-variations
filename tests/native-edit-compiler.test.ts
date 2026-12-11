@@ -112,3 +112,25 @@ it('rejects invalid files before a native commit, leaving the last accepted cont
   expect(await messages(root)).toEqual(accepted);
   expect(faux.state.callCount).toBe(0);
 });
+
+it('maps Pi-ordered parallel results to actual slots and never exports a synthetic missing result', async () => {
+  const {root, faux} = await fixture();
+  const call = fauxAssistantMessage(['x','y'].map(id => fauxToolCall('read', {}, {id})), {stopReason:'toolUse', timestamp:2});
+  await seed(root, 'pi.assistant', call);
+  const y = await seed(root, 'pi.tool-result', result('y'));
+  await expect(snapshot(root, y.id)).rejects.toThrow(/projection|synthesized/); // x is synthetic
+  const x = await seed(root, 'pi.tool-result', result('x'));
+  const base = await snapshot(root, x.id);
+  const original = await messages(root);
+  expect(base.file.items.slice(-2).map(v => v.message)).toEqual([result('x'),result('y')]);
+  expect(base.compile(base.file)).toEqual([]);
+  // Issue the edit using model order, not raw entry order. Mutating the file cannot mutate the trusted snapshot.
+  const changed = {...result('y'), content:[{type:'text' as const, text:'updated y'}]};
+  base.file.items.at(-1)!.message = changed;
+  const edits = base.compile(base.file);
+  expect(edits.map(e => e.target)).toEqual([y.id]);
+  await apply(root,edits);
+  expect(await messages(root)).toEqual([...original.slice(0,-1),changed]);
+  expect(await messages(root,x.id)).toEqual(original);
+  expect(faux.state.callCount).toBe(0);
+});

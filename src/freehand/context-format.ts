@@ -19,32 +19,35 @@ export function validateEdit(value: unknown, exported: ContextEnvelope, allowNew
   }
   if (!Array.isArray(value.messages)) fail('messages must be an array');
   const original = exported.messages;
-  for (const message of value.messages) {
-    if (!record(message) || !['user', 'assistant', 'toolResult'].includes(String(message.role))) fail('unsupported role; system messages are host-owned');
-    if (!Number.isSafeInteger(message.timestamp) || (message.timestamp as number) < 0) fail('timestamp must be a nonnegative integer');
-    const sources = original.filter((source) => header(source) === header(message));
-    if (message.role === 'user') {
-      if (Object.keys(message).sort().join(',') !== 'content,role,timestamp') fail('unsupported user fields');
-      if (typeof message.content === 'string') continue;
-    } else if (!sources.length) fail('assistant/tool metadata must come from the exported history');
-    if (!Array.isArray(message.content)) fail('content must be an array (or a user string)');
-    for (const part of message.content) {
-      if (!record(part)) fail('invalid content part');
-      if (part.type === 'text' && typeof part.text === 'string' && Object.keys(part).sort().join(',') === 'text,type') continue;
-      if (allowNewImages && message.role === 'user' && part.type === 'image' && typeof part.data === 'string' &&
-        typeof part.mimeType === 'string' && Object.keys(part).sort().join(',') === 'data,mimeType,type') continue;
-      // Preserve opaque signed text, thinking, calls and images verbatim, or remove them.
-      // User images may be moved between user messages, but no new images are accepted yet.
-      const candidates = message.role === 'user' ? original.filter((m) => m.role === 'user') : sources;
-      if (!candidates.some((source) => Array.isArray(source.content) && source.content.some((old) => canonical(old) === canonical(part)))) {
-        fail('new or changed opaque content is unsupported; preserve signatures, calls and images');
-      }
-      if (message.role === 'user' && part.type !== 'image' && part.type !== 'text') fail('invalid user content');
-    }
-  }
+  for (const message of value.messages) validateHistoryMessage(message, original, allowNewImages);
   const messages = jsonCopy(value.messages) as HistoryMessage[];
   validatePairs(messages);
   return messages;
+}
+
+/** Validate one item; an entry-addressed caller supplies only its actual source. */
+export function validateHistoryMessage(message: unknown, original: readonly HistoryMessage[], allowNewImages = false): asserts message is HistoryMessage {
+  if (!record(message) || !['user', 'assistant', 'toolResult'].includes(String(message.role))) fail('unsupported role; system messages are host-owned');
+  if (!Number.isSafeInteger(message.timestamp) || (message.timestamp as number) < 0) fail('timestamp must be a nonnegative integer');
+  const sources = original.filter((source) => header(source) === header(message));
+  if (message.role === 'user') {
+    if (Object.keys(message).sort().join(',') !== 'content,role,timestamp') fail('unsupported user fields');
+    if (typeof message.content === 'string') return;
+  } else if (!sources.length) fail('assistant/tool metadata must come from the exported history');
+  if (!Array.isArray(message.content)) fail('content must be an array (or a user string)');
+  for (const part of message.content) {
+    if (!record(part)) fail('invalid content part');
+    if (part.type === 'text' && typeof part.text === 'string' && Object.keys(part).sort().join(',') === 'text,type') continue;
+    if (allowNewImages && message.role === 'user' && part.type === 'image' && typeof part.data === 'string' &&
+      typeof part.mimeType === 'string' && Object.keys(part).sort().join(',') === 'data,mimeType,type') continue;
+    // Preserve opaque signed text, thinking, calls and images verbatim, or remove them.
+    // User images may be moved between user messages, but no new images are accepted yet.
+    const candidates = message.role === 'user' ? original.filter((m) => m.role === 'user') : sources;
+    if (!candidates.some((source) => Array.isArray(source.content) && source.content.some((old) => canonical(old) === canonical(part)))) {
+      fail('new or changed opaque content is unsupported; preserve signatures, calls and images');
+    }
+    if (message.role === 'user' && part.type !== 'image' && part.type !== 'text') fail('invalid user content');
+  }
 }
 
 export function validatePairs(messages: readonly HistoryMessage[]): void {
