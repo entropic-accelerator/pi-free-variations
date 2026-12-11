@@ -20,6 +20,8 @@ import { Completed, operation, deny, verifyRounds } from './native-boundary-rece
 import { NativeAdmissionHead } from './native-admission.js';
 import { NativeEditWriter, type WriterCheckpoint } from './native-edit-writer.js';
 import type { RequestGuard } from './request-guard.js';
+import { initializeNativeMeter, recordNativeMeter } from './native-meter.js';
+import { createNativeRecoveryHooks } from './native-recovery.js';
 import { jsonCopy } from './json.js';
 
 type Round = { conversationId: ConversationId; assistant: EntryId; results: EntryId[] };
@@ -29,6 +31,8 @@ type Options = {
   sessionDir: string;
   harness: () => Harness;
   guard: RequestGuard;
+  /** Enable FreeHand telemetry and bounded recovery only in the native preview host. */
+  branchFeatures?: boolean;
   faults?: {
     receiptFault?: (round: Readonly<Round>) => Fault | undefined;
     corruptStamp?: (stamp: Readonly<Stamp>) => Stamp;
@@ -52,7 +56,7 @@ export function createNativeScheduler(options: Options) {
     let w = writers.get(id);
     if (!w) {
       w = new NativeEditWriter(options.sessionDir, c, (point) =>
-        options.faults?.writerCheckpoint?.({ conversationId: id, point }),
+        options.faults?.writerCheckpoint?.({ conversationId: id, point }), options.guard.models,
       );
       writers.set(id, w);
     }
@@ -69,7 +73,7 @@ export function createNativeScheduler(options: Options) {
         if (rt.conversationId !== conversationId || task.owner !== generation)
           deny('boundary task identity');
         const key = operation(conversationId, generation, assistant);
-        const { w } = await writerFor(conversationId, ctx);
+        const { c, w } = await writerFor(conversationId, ctx);
         // Pi supplies results in call order. The writer verifies their actual complete physical
         // entry order (including names/IDs) in the transaction. Preserve both semantics.
         const receipt = await w.apply(
@@ -77,6 +81,8 @@ export function createNativeScheduler(options: Options) {
           { operationId: key, suffix: [assistant, ...[...results].sort((a, b) => a - b)] },
           'archive-and-keep',
         );
+        if (options.branchFeatures)
+          await recordNativeMeter(ctx, c, w, options.guard.models, assistant, receipt, 'round');
         await rt.commit(async (tx) => {
           if (fault === 'failed')
             return {
@@ -107,6 +113,7 @@ export function createNativeScheduler(options: Options) {
             tasks: [hookTask(Boundary, { ...round, generation: api.taskId, ...(fault ? { fault } : {}) })],
           };
         },
+        ...(options.branchFeatures ? createNativeRecoveryHooks(options.harness) : {}),
         beforeRequest: async ({ messages }, api, ctx) => {
           const { conversationId, taskId } = api;
           const task = await options.harness().getTask(taskId, ctx);
@@ -120,6 +127,7 @@ export function createNativeScheduler(options: Options) {
           const run = (await api.snapshot(LiveDoc, conversationId, ctx))?.run;
           if (cp.phase !== 'request' || run?.taskId !== taskId) return deny('not prepared active run');
           const { c, w } = await writerFor(conversationId, ctx);
+          if (options.branchFeatures) await initializeNativeMeter(ctx, c);
           const native = await c.context(ctx, { at: cp.cutoff });
           if (!isDeepStrictEqual(native.messages, messages))
             return deny('context replaced before approval');

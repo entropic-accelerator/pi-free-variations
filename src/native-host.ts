@@ -29,7 +29,7 @@ import { createNativeScheduler } from './freehand/native-scheduler.js';
 import { createRequestGuard } from './freehand/request-guard.js';
 import { NativeAdmission } from './freehand/native-admission.js';
 
-const FORMAT = 'pi-freehand/native-host-v1';
+const FORMAT = 'pi-freehand/native-host-v2';
 const DATABASE = 'native.sqlite';
 const MANIFEST = 'native-host.json';
 export type NativeHostConfig = { workspace: string; model: string; baseUrl: string };
@@ -47,6 +47,7 @@ const prompt =
   'Your editable working context is the JSON file at "$FREEHAND_CONTEXT" in bash. Edit its items in the foreground. ' +
   'Keep the file header and source refs, message metadata, call arguments and signatures. Remove or move complete tool rounds, ' +
   'edit unsigned text, or insert a text summary as {ref:null,message:{role:"user",content:"...",timestamp:0}}. ' +
+  'On image-capable models, new user items may include supported inline base64 image parts; no paths or remote URLs. ' +
   'The editing tool round is retained. The original transcript stays immutable.';
 
 function modelsFor(config: NativeHostConfig) {
@@ -106,9 +107,10 @@ export class NativeHost {
     private readonly storage: Awaited<ReturnType<typeof openNodeSqliteStorage>>,
     directory: string,
     readOnly: boolean,
+    models: Pick<ReturnType<typeof modelsFor>['models'], 'getModel'>,
     private readonly release: () => Promise<void>,
   ) {
-    this.commands = readOnly ? undefined : new NativeAdmission(h, directory);
+    this.commands = readOnly ? undefined : new NativeAdmission(h, directory, models);
   }
 
   static async open(directory: string, options: { create?: NativeHostConfig; readOnly?: boolean } = {}) {
@@ -154,7 +156,7 @@ export class NativeHost {
       }
       db = await openNodeSqliteStorage(path);
       const guard = createRequestGuard(models);
-      const scheduler = createNativeScheduler({ sessionDir: dir, harness: () => h!, guard });
+      const scheduler = createNativeScheduler({ sessionDir: dir, harness: () => h!, guard, branchFeatures: true });
       const tools = defineExtension({
         name: 'pi-freehand.native-shell',
         tools: [createShellTool((id) => dirname(nativeFilePath(dir, id)), true)],
@@ -200,7 +202,7 @@ export class NativeHost {
         await writeFile(join(dir, MANIFEST), text, { flag: 'wx', mode: 0o600 });
       } else if ((await h.snapshot(FormatDoc, ROOT_CONVERSATION_ID, ctx))?.manifestHash !== hash(text))
         throw new Error('Native session manifest mismatch.');
-      return new NativeHost(h, db, dir, readOnly, cleanup);
+      return new NativeHost(h, db, dir, readOnly, guard.models, cleanup);
     } catch (e) {
       try {
         if (h) await h.close(ctx);

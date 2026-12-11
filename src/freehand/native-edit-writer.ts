@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { Models } from '@earendil-works/pi-ai/models';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineDoc,
@@ -11,6 +12,7 @@ import {
   type Conversation,
   type EntryId,
   type EntryRecord,
+  type Tx,
 } from '@earendil-works/pi-durable';
 import { EditValidationError } from './context-format.js';
 import { exportNativeContext } from './native-edit-compiler.js';
@@ -106,6 +108,7 @@ export class NativeEditWriter {
     private readonly directory: string,
     private readonly conversation: Conversation,
     private readonly checkpoint?: (point: WriterCheckpoint) => void,
+    private readonly models?: Pick<Models, 'getModel'>,
   ) {
     this.path = nativeFilePath(directory, conversation.id);
   }
@@ -169,7 +172,7 @@ export class NativeEditWriter {
   }
   /** Move only an unchanged export over specified trusted native entries. This never
    * imports file bytes or appends transcript edits; publication is still restartable. */
-  advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean) {
+  advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean, meter?: EntryId) {
     return this.serial(async () => {
       await this.finish(ctx);
       const c = this.conversation, { lease } = await this.state(ctx);
@@ -188,9 +191,31 @@ export class NativeEditWriter {
         const page = await tx.scanEntries({ conversationId: c.id, minEntryId: lease.baseEntry, order: 'ascending' }, 4);
         const rows = page.items.slice(1);
         if (page.next !== undefined || page.items[0]?.id !== lease.baseEntry || rows.at(-1)?.id !== cutoff ||
-            rows.some(r => r.conversationId !== c.id || r.head !== undefined || r.edits !== undefined) ||
+            rows.some(r => r.conversationId !== c.id || r.head !== undefined ||
+              (r.edits !== undefined && !(r.id === meter && r.kind === 'pi-freehand.native-meter'))) ||
             !allowed(lease.baseEntry, rows)) throw new Error('Unexpected history before branch refresh');
         state.lease = next; state.pending = { replaceable: [expected] };
+      }, ctx);
+      await this.finish(ctx);
+    });
+  }
+  /** One compensating edit, receipt and export intent commit together. The recovery
+   * coordinator independently verifies the terminal failure, originals and budget in append.
+   * Never overwrite a file the agent edited after the rejected dispatch. */
+  compensate(ctx: Context, cutoff: EntryId, failedHead: EntryId, append: (tx: Tx) => Promise<EntryId>) {
+    return this.serial(async () => {
+      await this.finish(ctx);
+      const c = this.conversation, { lease } = await this.state(ctx);
+      if (!lease || lease.baseEntry !== cutoff) throw new Error('Recovery export does not match rejected cutoff');
+      await this.requireExport(ctx, cutoff);
+      const digest = byteHash(canonical((await this.snapshot(lease, ctx)).file) + '\n');
+      await c.commit(async tx => {
+        const s = await tx.doc(State, c.id);
+        if (s.pending || canonical(s.lease) !== canonical(lease) || await tx.latestEntryId(c.id) !== failedHead)
+          throw new Error('Recovery base changed');
+        const id = await append(tx);
+        s.lease = { baseEntry: id, baseRevision: lease.baseRevision + 1, exportId: randomUUID() };
+        s.pending = { replaceable: [digest] };
       }, ctx);
       await this.finish(ctx);
     });
@@ -251,7 +276,13 @@ export class NativeEditWriter {
             throw new EditValidationError('Expected valid UTF-8 JSON');
           throw err;
         }
-        edits = trusted.compile(candidate);
+        const models = this.models;
+        edits = models ? await trusted.compileWithImages(candidate, async () => {
+          const ref = (await c.agent(ctx)).model;
+          const model = ref && models.getModel(ref.provider, ref.modelId);
+          if (!model) throw new Error('Native branch model unavailable for image normalization');
+          return model;
+        }) : trusted.compile(candidate);
       }
       catch (error) {
         if (invalid !== 'archive-and-keep' || !(error instanceof EditValidationError)) throw error;
