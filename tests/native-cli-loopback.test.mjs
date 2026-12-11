@@ -91,7 +91,7 @@ it('reopens native sessions for CLI inspection, fork, bound input/continue and r
     expect(userTexts(beforeView)).toEqual([original]);
     expect(userTexts(afterView)).toEqual([edited]);
     expect(await input(root, key, original)).toMatchObject({ submissionId: admitted.submissionId, status: 'done' });
-    await expect(input(root, key, 'same key, different input')).rejects.toThrow();
+    await expect(input(root, key, 'same key, different input')).rejects.toThrow(/request ID already used for different input/i);
     expect(await command('resume', '--conversation', root, '--request-id', key)).toMatchObject({ submissionId: admitted.submissionId, status: 'done' });
     const parentBytes = await readFile(file(root));
 
@@ -103,8 +103,12 @@ it('reopens native sessions for CLI inspection, fork, bound input/continue and r
     expect(await contents(late, after)).toEqual(afterView);
     const ancestorFork = await fork(late, before);
     expect(userTexts(await contents(ancestorFork))).toEqual([original]);
-    await expect(contents(early, after)).rejects.toThrow();
-    await expect(fork(late, last)).rejects.toThrow();
+    expect((await transcript(late)).filter(e => e.id <= after)).toEqual(rootRows.filter(e => e.id <= after));
+    expect((await command('inspect')).conversations.map(c => c.id).sort((a,b)=>a-b))
+      .toEqual([root, early, late, ancestorFork].sort((a,b)=>a-b));
+    await expect(contents(early, after)).rejects.toThrow(/not visible/);
+    await expect(fork(late, last)).rejects.toThrow(/not visible/);
+    await expect(command('resume', '--conversation', late, '--request-id', key)).rejects.toThrow(/no such request/i);
     expect(wire).toHaveLength(2); // reads, forks (including rejected ones), retries and resume generated nothing
 
     // Same request ID as the root is a distinct branch-local admission. The child edits
