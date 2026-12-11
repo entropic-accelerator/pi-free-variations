@@ -97,6 +97,14 @@ it('rolls back the edited image on its own fork, retaining the editing round and
     expect(childText).toContain('child question');
     expect(childText).toContain('[harness] turn 1');
     const raw = (await host.transcript(child)).entries;
+    const meters = raw.filter((e) => e.kind === 'pi-freehand.native-meter');
+    expect(meters.map((e) => e.conversationId)).toEqual([root, root, child, child]);
+    for (const own of [meters.slice(0, 2), meters.slice(2)]) {
+      expect(own.map((e) => e.data)).toMatchObject([
+        { turn: 1, boundary: 'round', input: 12, output: 3 },
+        { turn: 2, boundary: 'final', input: 24, output: 6 },
+      ]);
+    }
     const firstEdited = raw.find(
       (e) => e.conversationId === child && e.kind === 'pi-freehand.native-edit' && e.edits?.length,
     );

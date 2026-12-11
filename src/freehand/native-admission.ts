@@ -41,7 +41,7 @@ export class NativeAdmission {
     let sub = await this.h.submission(id, ctx);
     if (!sub || (await sub.status(ctx)).conversationId !== c.id) throw new Error('Invalid branch submission pointer');
     let result = await sub.wait(ctx);
-    if (result.type !== 'write' && result.status === 'unanswered' && result.reason === 'model_error') {
+    if (this.models && result.type !== 'write' && result.status === 'unanswered' && result.reason === 'model_error') {
       const resumed = await recoverNativeFailure(this.h, c, new NativeEditWriter(this.sessionDir, c, undefined, this.models), id, result.detail, ctx);
       if (resumed !== undefined) {
         id = resumed;
