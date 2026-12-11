@@ -1,0 +1,231 @@
+/** Passive native writer. No profile, task, model, or scheduler integration. */
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import type { Context } from '@earendil-works/chord/context';
+import {
+  defineDoc,
+  defineDocFamily,
+  type Conversation,
+  type EntryId,
+  type EntryRecord,
+} from '@earendil-works/pi-durable';
+import { exportNativeContext } from './native-edit-compiler.js';
+import { byteHash, nativeFilePath, publishNativeFile } from './native-export-file.js';
+import { canonical, jsonCopy } from './json.js';
+
+type Lease = { baseEntry: EntryId; baseRevision: number; exportId: string };
+type WriterState = { lease: Lease | null; pending: { replaceable: string[] } | null };
+// The next export is identified by an immutable cutoff + binding, not a second stored message list.
+const State = defineDoc<WriterState>({
+  kind: 'pi-freehand.native-writer',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({ lease: null, pending: null }),
+  checkpointWhen: () => true,
+});
+const Operation = defineDocFamily<{ entry: EntryId | null; suffix: EntryId[] }, null>({
+  kind: 'pi-freehand.native-operation',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  family: true,
+  initial: () => ({ entry: null, suffix: [] }),
+  checkpointWhen: () => true,
+});
+
+export type NativeBoundary = { operationId: string; suffix: readonly EntryId[] };
+export type WriterCheckpoint =
+  | 'before-commit'
+  | 'after-commit'
+  | 'before-rename'
+  | 'after-rename'
+  | 'before-ack'
+  | 'after-ack';
+
+// At this isolated boundary the caller may identify exactly one complete editing round, not
+// arbitrary intervening history. The IDs must come from trusted scheduling state, not the file.
+function checkSuffix(rows: readonly EntryRecord[], ids: readonly EntryId[], branch: number) {
+  if (
+    rows.length !== ids.length ||
+    rows.some(
+      (r, i) =>
+        r.id !== ids[i] || r.conversationId !== branch || r.edits !== undefined || r.head !== undefined,
+    )
+  ) {
+    throw new Error('Unexpected native edit suffix');
+  }
+  if (!rows.length) return;
+  const assistant = rows[0]!.model?.[0];
+  if (rows[0]!.kind !== 'pi.assistant' || rows[0]!.model?.length !== 1 || assistant?.role !== 'assistant')
+    throw new Error('Expected editing tool round');
+  const calls = assistant.content.filter((p) => p.type === 'toolCall');
+  const pending = new Map(calls.map((c) => [c.id, c.name]));
+  if (!calls.length || calls.length !== pending.size) throw new Error('Invalid editing calls');
+  for (const row of rows.slice(1)) {
+    const msg = row.model?.[0];
+    if (
+      row.kind !== 'pi.tool-result' ||
+      row.model?.length !== 1 ||
+      msg?.role !== 'toolResult' ||
+      pending.get(msg.toolCallId) !== msg.toolName ||
+      !pending.delete(msg.toolCallId)
+    )
+      throw new Error('Unexpected editing tool result');
+  }
+  if (pending.size) throw new Error('Incomplete editing tool round');
+}
+
+async function candidateBytes(path: string) {
+  // Trusted session root, immutable branch directory during the host's writer lease.
+  for (const p of [dirname(dirname(path)), dirname(path)])
+    if (!(await lstat(p)).isDirectory()) throw new Error('Invalid native branch directory');
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > 16 * 1024 * 1024)
+      throw new Error('Expected a regular native edit file of at most 16 MiB');
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
+/** Construct once per branch under the host's exclusive session writer lease. All calls on
+ * this instance serialize; an external editor must be quiescent at the filesystem boundary. */
+export class NativeEditWriter {
+  readonly path: string;
+  private line: Promise<unknown> = Promise.resolve();
+  constructor(
+    private readonly directory: string,
+    private readonly conversation: Conversation,
+    private readonly checkpoint?: (point: WriterCheckpoint) => void,
+  ) {
+    this.path = nativeFilePath(directory, conversation.id);
+  }
+  private serial<T>(work: () => Promise<T>) {
+    const next = this.line.then(work, work);
+    this.line = next.catch(() => {});
+    return next;
+  }
+  private state(ctx: Context): Promise<WriterState> {
+    return this.conversation.commit(async (tx) => jsonCopy(await tx.doc(State, this.conversation.id)), ctx);
+  }
+  private async snapshot(lease: Lease, ctx: Context) {
+    const c = this.conversation;
+    return exportNativeContext(await c.context(ctx, { at: lease.baseEntry }), {
+      conversationId: c.id,
+      ...lease,
+    });
+  }
+  private async finish(ctx: Context) {
+    const c = this.conversation,
+      { lease, pending } = await this.state(ctx);
+    if (!pending || !lease) return;
+    const { file } = await this.snapshot(lease, ctx);
+    await publishNativeFile(
+      this.directory,
+      c.id,
+      canonical(file) + '\n',
+      pending.replaceable,
+      this.checkpoint,
+    );
+    this.checkpoint?.('before-ack');
+    await c.commit(async (tx) => {
+      const s = await tx.doc(State, c.id);
+      if (s.lease?.exportId !== lease.exportId) throw new Error('Stale native export acknowledgement');
+      s.pending = null;
+    }, ctx);
+    this.checkpoint?.('after-ack');
+  }
+  recover(ctx: Context) {
+    return this.serial(() => this.finish(ctx));
+  }
+  initialize(ctx: Context) {
+    return this.serial(async () => {
+      const c = this.conversation;
+      if (!(await this.state(ctx)).lease) {
+        const last = await c.commit((tx) => tx.latestEntryId(c.id), ctx);
+        if (last === undefined) throw new Error('Cannot export empty native conversation');
+        const lease = { baseEntry: last, baseRevision: 0, exportId: randomUUID() };
+        await this.snapshot(lease, ctx); // Reject unsupported initial views before recording intent.
+        await c.commit(async (tx) => {
+          const s = await tx.doc(State, c.id);
+          if (s.lease || (await tx.latestEntryId(c.id)) !== last)
+            throw new Error('Native export base changed at initialization');
+          s.lease = lease;
+          s.pending = { replaceable: [] };
+        }, ctx);
+      }
+      await this.finish(ctx);
+    });
+  }
+  apply(ctx: Context, boundary: NativeBoundary): Promise<EntryId> {
+    const { operationId } = boundary,
+      suffix = [...boundary.suffix];
+    return this.serial(async () => {
+      if (!operationId || operationId.length > 256) throw new Error('Invalid native operation ID');
+      const c = this.conversation;
+      await this.finish(ctx);
+      // IDs represent host-issued logical operations, not an instruction to re-read new input.
+      const prior = await c.commit(
+        async (tx) => jsonCopy(await tx.doc(Operation, c.id, operationId, null)),
+        ctx,
+      );
+      if (prior.entry !== null) {
+        if (canonical(prior.suffix) !== canonical(suffix))
+          throw new Error('Native operation ID reused at a different boundary');
+        return prior.entry;
+      }
+      const { lease } = await this.state(ctx);
+      if (!lease) throw new Error('Initialize native branch export first');
+      const bytes = await candidateBytes(this.path),
+        digest = byteHash(bytes);
+      const trusted = await this.snapshot(lease, ctx);
+      const edits = trusted.compile(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+      const exportId = randomUUID();
+      await this.checkpoint?.('before-commit');
+      const id = await c.commit(async (tx) => {
+        const s = await tx.doc(State, c.id),
+          op = await tx.doc(Operation, c.id, operationId, null);
+        if (op.entry !== null || s.pending || canonical(s.lease) !== canonical(lease))
+          throw new Error('Stale native edit base or receipt');
+        const latest = await tx.latestEntryId(c.id);
+        if (latest !== (suffix.at(-1) ?? lease.baseEntry))
+          throw new Error('Unexpected native edit suffix or stale head');
+        // Scan visible history in THIS transaction. Equality of the tail ID alone does not
+        // prove that no intervening edit/reset occurred. The base itself is immutable.
+        const page = await tx.scanEntries(
+          { conversationId: c.id, minEntryId: lease.baseEntry, order: 'ascending' },
+          suffix.length + 2,
+        );
+        if (page.items[0]?.id !== lease.baseEntry) throw new Error('Native base no longer visible');
+        checkSuffix(page.items.slice(1), suffix, c.id);
+        const entry = await tx.appendEntry(c.id, {
+          kind: 'pi-freehand.native-edit',
+          ...(edits.length ? { edits } : {}),
+          data: {
+            operationId,
+            baseEntry: lease.baseEntry,
+            baseRevision: lease.baseRevision,
+            importHash: digest,
+            suffix,
+            outcome: edits.length ? 'accepted' : 'unchanged',
+          },
+        });
+        op.entry = entry.id;
+        op.suffix = suffix;
+        s.lease = { baseEntry: entry.id, baseRevision: lease.baseRevision + 1, exportId };
+        s.pending = { replaceable: [digest] };
+        return entry.id;
+      }, ctx);
+      this.checkpoint?.('after-commit');
+      await this.finish(ctx);
+      return id;
+    });
+  }
+}
