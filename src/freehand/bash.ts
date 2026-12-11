@@ -14,14 +14,14 @@ export const SHELL_PARAMETERS = obj({
 });
 
 /** An executable tool, intentionally separate from Experiment 001's request-only fixture. */
-export function createShellTool(sessionDirectory: string, headTail = false) {
+export function createShellTool(sessionDirectory: string | ((conversationId: number) => string), headTail = false) {
   return defineTool({
     name: 'bash', description: headTail ? FREEHAND_SHELL_DESCRIPTION : SHELL_DESCRIPTION, parameters: SHELL_PARAMETERS,
     replay: 'unsafe', executionMode: 'sequential',
     outputLimits: headTail ? { maxBytes: 180_000, maxLines: 45_000, retain: 'tail' } : { maxBytes: 40_000, maxLines: 2_000, retain: 'tail' },
     execute: async (args, api, context) => {
       if (!api.env) throw new Error('Bash requires an execution environment.');
-      const directory = join(sessionDirectory, 'outputs');
+      const directory = join(typeof sessionDirectory === 'string' ? sessionDirectory : sessionDirectory(api.conversationId), 'outputs');
       await mkdir(directory, { recursive: true, mode: 0o700 });
       // The path is durable before launching the command; shell side effects are never replayed.
       const logPath = await api.memo('shell.output-path', join(directory, `${randomUUID()}.log`), context);
