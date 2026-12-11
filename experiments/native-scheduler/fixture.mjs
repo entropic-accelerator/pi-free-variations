@@ -119,6 +119,12 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
         const item = file.items.find(x => x.message.content === (n === 1 ? 'ORIGINAL' : 'EDIT-1'));
         assert.ok(item?.ref, 'last committed seed must be re-exported to the tool');
         item.message.content = `EDIT-${n}`;
+        // On the successful second edit prune round one. Receipt discovery must not
+        // depend on that round remaining in the effective model view.
+        if (mode === 'accepted' && n === 2) {
+          assert.equal(file.items.filter(i => ['assistant','toolResult'].includes(i.message.role)).length, 2);
+          file.items = file.items.filter(i => !['assistant','toolResult'].includes(i.message.role));
+        }
         if (mode === 'invalid' && n === 2) item.ref = 'nonexistent-slot';
         await writeFile(path, JSON.stringify(file));
         edits.push(api.callId);
@@ -152,8 +158,9 @@ export async function run({ mode = 'accepted', createNativeScheduler, createRequ
       const seedAt = i === 0 ? 'ORIGINAL' : i === 1 || mode === 'invalid' ? 'EDIT-1' : 'EDIT-2';
       const userTexts = wire[i].input.filter(x=>x.role==='user').map(x=>x.content[0].text);
       assert.deepEqual(userTexts,[seedAt,'Run two edits']);
+      const callIds = mode === 'accepted' && i === 2 ? ['call_2'] : Array.from({length:i},(_,n)=>`call_${n+1}`);
       for (const category of ['function_call', 'function_call_output'])
-        assert.deepEqual(wire[i].input.filter(x=>x.type===category).map(x=>x.call_id),edits.slice(0,i).map((_,idx)=>`call_${idx+1}`));
+        assert.deepEqual(wire[i].input.filter(x=>x.type===category).map(x=>x.call_id),callIds);
       assert.equal(wire[i].previous_response_id, undefined);
     }
     return {mode, status:result.status, branch:branch.id, cutoffs:approved.map(a=>a.cutoff),
