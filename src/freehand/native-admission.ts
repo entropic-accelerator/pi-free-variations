@@ -1,4 +1,6 @@
 /** Admissions on one exclusively locked native-format session. No legacy or root fallback. */
+import { recordNativeMeter } from './native-meter.js';
+import type { Models } from '@earendil-works/pi-ai/models';
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, defineDocFamily, LiveDoc, type Conversation, type ConversationId,
   type EntryId, type Harness, type SubmissionId } from '@earendil-works/pi-durable';
@@ -21,7 +23,7 @@ function validateKey(key: string) {
   if (!key.trim() || key.length > 256) throw new Error('Expected a nonempty request ID of at most 256 characters');
 }
 export class NativeAdmission {
-  constructor(private readonly h: Harness, private readonly sessionDir: string) {}
+  constructor(private readonly h: Harness, private readonly sessionDir: string, private readonly models?: Pick<Models, 'getModel'>) {}
   private async conversation(ctx: Context, id: number) {
     if (!Number.isSafeInteger(id) || id < 1) throw new Error('Expected a positive native conversation ID');
     const c = await this.h.conversation(id as ConversationId, ctx);
@@ -40,7 +42,7 @@ export class NativeAdmission {
     if (!sub || (await sub.status(ctx)).conversationId !== c.id) throw new Error('Invalid branch submission pointer');
     let result = await sub.wait(ctx);
     if (result.type !== 'write' && result.status === 'unanswered' && result.reason === 'model_error') {
-      const resumed = await recoverNativeFailure(this.h, c, new NativeEditWriter(this.sessionDir, c), id, result.detail, ctx);
+      const resumed = await recoverNativeFailure(this.h, c, new NativeEditWriter(this.sessionDir, c, undefined, this.models), id, result.detail, ctx);
       if (resumed !== undefined) {
         id = resumed;
         sub = await this.h.submission(id, ctx);
@@ -53,7 +55,9 @@ export class NativeAdmission {
       await c.waitForIdle(ctx);
       if (result.type !== 'write' && result.status === 'done') {
         const answer = result.answer;
-        await new NativeEditWriter(this.sessionDir, c).advance(ctx, answer, (_base, rows) =>
+        const writer = new NativeEditWriter(this.sessionDir, c, undefined, this.models);
+        if (this.models) await recordNativeMeter(ctx, c, writer, this.models, answer, answer, 'final');
+        else await writer.advance(ctx, answer, (_base, rows) =>
           rows.length === 1 && rows[0]?.id === answer && rows[0]?.kind === 'pi.assistant');
       }
       await c.commit(async tx => {
@@ -89,7 +93,7 @@ export class NativeAdmission {
           ctx, first, cutoff, undefined);
       }
     }
-    const w = new NativeEditWriter(this.sessionDir, c);
+    const w = new NativeEditWriter(this.sessionDir, c, undefined, this.models);
     // Idempotent pre-admission commit. Pi forbids admit after appendEntry in one tx.
     await w.reconcileIdle(ctx, `idle:${member}:${hash}`);
     const id = await c.commit(async tx => {

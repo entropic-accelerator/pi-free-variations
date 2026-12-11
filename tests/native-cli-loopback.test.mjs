@@ -12,9 +12,9 @@ beforeAll(() => {
   execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json']);
 }, 45_000);
 
-import { respond } from './fixtures/native-loopback-response.mjs';
+import { respond } from './fixtures/native-loopback-response.js';
 const textOf = (content) => typeof content === 'string' ? content : content.filter(x => 'text' in x).map(x => x.text).join('');
-const userTexts = messages => messages.filter(m => m.role === 'user').map(m => textOf(m.content));
+const userTexts = messages => messages.filter(m => m.role === 'user').map(m => textOf(m.content)).filter(t => !t.startsWith('[harness] turn '));
 const shellQuote = s => `'${s.replaceAll("'", "'\\''")}'`;
 function replaceUser(path, from, to) {
   // Exercise the CLI's real Bash tool. Edit only the selected user item, not other

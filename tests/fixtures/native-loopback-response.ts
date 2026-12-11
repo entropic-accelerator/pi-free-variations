@@ -1,9 +1,11 @@
+import type { ServerResponse } from 'node:http';
+
 // A single streamed Responses tool-call or answer, entirely local. Each request consumes
 // exactly one scripted reply; unexpected generation is visible even if the CLI retries.
-export function respond(res, n, step) {
+export function respond(res: ServerResponse, n: number, step: string | { command: string }) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   let seq = 0;
-  const emit = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
+  const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
   const item = typeof step === 'string'
     ? { id: `msg_${n}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: step, annotations: [] }] }
     : { id: `fc_${n}`, call_id: `call_${n}`, type: 'function_call', status: 'completed', name: 'bash', arguments: JSON.stringify({ command: step.command }) };

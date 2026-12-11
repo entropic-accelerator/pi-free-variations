@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { NativeHost } from '../src/native-host.js';
-import { respond } from './fixtures/native-loopback-response.mjs';
+import { respond } from './fixtures/native-loopback-response.js';
 
 function addImage(data) {
   const script = `const fs=require('fs'), p=process.env.FREEHAND_CONTEXT; const d=JSON.parse(fs.readFileSync(p)); d.items.push({ref:null, message:{role:'user', timestamp:1, content:[{type:'image',mimeType:'image/bmp',data:${JSON.stringify(data)}}]}}); fs.writeFileSync(p, JSON.stringify(d));`;
