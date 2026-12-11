@@ -128,7 +128,18 @@ it('reopens native sessions for CLI inspection, fork, bound input/continue and r
     expect(await contents(root, after)).toEqual(afterView);
     expect(userTexts(await contents(root))).toEqual([edited]);
     expect(await transcript(root)).toEqual(rootRows);
-    expect(wire).toHaveLength(5); expect(queue).toHaveLength(0);
+    expect(wire).toHaveLength(5);
+
+    // In contrast, the early fork ends with a paired tool result. Native continue
+    // answers *that* prefix without a new user message; it is not a parent retry.
+    queue.push('answered the original outstanding tool result');
+    const answer = await command('continue', '--conversation', early, '--request-id', 'answer');
+    expect(answer.status).toBe('done');
+    expect(userTexts(wire[5].input)).toEqual([original]);
+    expect(wire[5].input.some(m => m.type === 'function_call_output')).toBe(true);
+    expect(await command('resume', '--conversation', early, '--request-id', 'answer')).toMatchObject({ submissionId: answer.submissionId });
+    expect(await transcript(root)).toEqual(rootRows);
+    expect(wire).toHaveLength(6); expect(queue).toHaveLength(0);
   } finally {
     if (server?.listening) { server.closeAllConnections(); await new Promise(ok => server.close(ok)); }
     await rm(temp, { recursive: true, force: true });
