@@ -1,0 +1,31 @@
+# Historical inspection and forks (native preview only)
+
+This separate entry point uses new-format sessions, Pi Durable 1.7.0, and an explicitly supplied **local**, OpenAI Responses-compatible test endpoint. It does not enable the native backend in the shipping profile. No API credentials or historical benchmark assets are required. `init` requires a new or empty directory; there is no importer, reader, or write mode for pre-native sessions. Keep those files as they are.
+
+## Try it
+
+Build once with `npm ci && npm run build`. Point `LOCAL_RESPONSES_URL` at your scripted local endpoint (`http://127.0.0.1:PORT/v1`). Commands print JSON. The sequence below uses `jq` only to carry IDs between commands. The first scripted response should be a final answer for this short example; see the CLI integration tests for an editing tool round.
+
+```sh
+set -eu
+work=$(mktemp -d)
+session="$work/session"
+native() { node dist/native-cli.js "$@" --session "$session"; }
+root=$(native init --workspace "$work" --model openai/gpt-6-sol \
+  --base-url "$LOCAL_RESPONSES_URL" | jq -r .conversationId)
+native input --conversation "$root" --request-id original --prompt 'Inspect this project.'
+native inspect
+native transcript --conversation "$root"
+at=$(native transcript --conversation "$root" | jq -r '.entries | map(select(.kind == "pi.assistant")) | last.id')
+native context --conversation "$root" --at "$at"
+child=$(native fork --conversation "$root" --at "$at" | jq -r .conversationId)
+native continue --conversation "$child" --request-id try-continue
+native input --conversation "$child" --request-id followup --prompt 'Describe this branch.'
+native resume --conversation "$child" --request-id followup
+```
+
+- **`inspect`, `transcript`, `context`** do not run the scheduler. `inspect` lists native conversations and their parent/fork points. `transcript` returns the selected conversation's fork-visible raw entries (optionally through `--at ENTRY`); `context` returns native effective model messages at the selected visible entry or current head. Ancestor entries are selectable only within the inherited prefix; an entry from a sibling or later parent is an error. Inspection opens the source SQLite database read-only and backs it up to a private temporary database before attaching a read-only Pi harness. Pi's pinned SQLite storage constructor invokes schema initialization; taking a SQLite online backup lets us use its public APIs without running initialization on the source, including when there is a WAL. This costs time and temporary disk proportional to session size.
+- **`fork`** creates a conversation at an immutable entry without submitting or generating. A result entry before its edit and the edit receipt itself are different fork points. Forks inherit history, not live tasks, pending submissions or an environment snapshot. Bash resolves `$FREEHAND_CONTEXT` to `sessions/<conversation-id>/context.json`; output logs live beside that file. The workspace and filesystem are shared, not sandboxed.
+- **`input`, `continue`, `resume`** explicitly address one conversation and request key. Use a new key for new work; retry the same input with the same key, or resume an existing submission by key. Native continue is not a replay; e.g. continuing a transcript ending in a final answer can return `nothing_to_answer`. Asking for progress drives the **session-wide** scheduler: selecting a conversation does not promise other already-pending work cannot progress. Writer commands use the exclusive session lease; do not edit branch files concurrently with their boundaries.
+
+This step provides branch controls and local transport, not full parity or production activation. Image import, branch-local metering and bounded provider-rejection recovery, arbitrary head/reset/compact behavior and final crash/parity verification remain separate. No live-model or performance claims.
