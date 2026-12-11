@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { NativeEditWriter } from '../src/freehand/native-edit-writer.ts';
 import { expect, it, vi } from 'vitest';
 import { NativeHost } from '../src/native-host.ts';
+import { respond } from './fixtures/native-loopback-response.js';
 
 function script(res, n, step) {
   if (step.error) {
@@ -13,55 +14,7 @@ function script(res, n, step) {
     res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: step.error } }));
     return;
   }
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  let seq = 0;
-  const emit = (type, data) =>
-    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
-  const item = step.command
-    ? {
-        id: `fc_${n}`,
-        call_id: `call_${n}`,
-        type: 'function_call',
-        status: 'completed',
-        name: 'bash',
-        arguments: JSON.stringify({ command: step.command }),
-      }
-    : {
-        id: `msg_${n}`,
-        type: 'message',
-        role: 'assistant',
-        status: 'completed',
-        content: [{ type: 'output_text', text: step.answer, annotations: [] }],
-      };
-  const response = { id: `resp_${n}`, model: 'gpt-6-sol', output: [], status: 'in_progress' };
-  emit('response.created', { response });
-  emit('response.output_item.added', {
-    output_index: 0,
-    item: step.command ? { ...item, arguments: '' } : { ...item, content: [] },
-  });
-  if (step.command)
-    emit('response.function_call_arguments.done', {
-      output_index: 0,
-      item_id: item.id,
-      arguments: item.arguments,
-    });
-  else
-    emit('response.output_text.delta', {
-      output_index: 0,
-      content_index: 0,
-      item_id: item.id,
-      delta: step.answer,
-    });
-  emit('response.output_item.done', { output_index: 0, item });
-  emit('response.completed', {
-    response: {
-      ...response,
-      output: [item],
-      status: 'completed',
-      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
-    },
-  });
-  res.end();
+  respond(res, n, step.command ? { command: step.command } : step.answer);
 }
 function editCommand(from, to) {
   const program = `const fs=require('node:fs'); const p=process.env.FREEHAND_CONTEXT, d=JSON.parse(fs.readFileSync(p)), m=d.items.find(({message:m})=>m.role==='user' && (m.content===${JSON.stringify(from)} || m.content[0]?.text===${JSON.stringify(from)})).message; if(typeof m.content==='string')m.content=${JSON.stringify(to)};else m.content[0].text=${JSON.stringify(to)};fs.writeFileSync(p,JSON.stringify(d));`;

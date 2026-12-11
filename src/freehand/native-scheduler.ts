@@ -55,8 +55,10 @@ export function createNativeScheduler(options: Options) {
     if (!c) return deny('unknown conversation');
     let w = writers.get(id);
     if (!w) {
-      w = new NativeEditWriter(options.sessionDir, c, (point) =>
-        options.faults?.writerCheckpoint?.({ conversationId: id, point }), options.guard.models,
+      w = new NativeEditWriter(
+        options.sessionDir, c,
+        (point) => options.faults?.writerCheckpoint?.({ conversationId: id, point }),
+        options.guard.models,
       );
       writers.set(id, w);
     }
