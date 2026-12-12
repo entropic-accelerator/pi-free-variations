@@ -24,7 +24,7 @@ native input --conversation "$child" --request-id followup --prompt 'Describe th
 native resume --conversation "$child" --request-id followup
 ```
 
-- **`inspect`, `transcript`, `context`** do not run the scheduler. `inspect` lists native conversations and their parent/fork points. `transcript` returns the selected conversation's fork-visible raw entries (optionally through `--at ENTRY`); `context` returns native effective model messages at the selected visible entry or current head. Ancestor entries are selectable only within the inherited prefix; an entry from a sibling or later parent is an error. Inspection opens the source SQLite database read-only and backs it up to a private temporary database before attaching a read-only Pi harness. Pi's pinned SQLite storage constructor invokes schema initialization; taking a SQLite online backup lets us use its public APIs without running initialization on the source, including when there is a WAL. This costs time and temporary disk proportional to session size.
+- **`inspect`, `transcript`, `context`, `entries`, `window`** do not run the scheduler. `inspect` lists native conversations and their parent/fork points. `transcript` returns the selected conversation's fork-visible raw entries (optionally through `--at ENTRY`); `context` returns native effective model messages at the selected visible entry or current head. Ancestor entries are selectable only within the inherited prefix; an entry from a sibling or later parent is an error. Inspection opens the source SQLite database read-only and backs it up to a private temporary database before attaching a read-only Pi harness. Pi's pinned SQLite storage constructor invokes schema initialization; taking a SQLite online backup lets us use its public APIs without running initialization on the source, including when there is a WAL. This costs time and temporary disk proportional to session size.
 - **`fork`** creates a conversation at an immutable entry without submitting or generating. A result entry before its edit and the edit receipt itself are different fork points. Forks inherit history, not live tasks, pending submissions or an environment snapshot. A fresh branch file is created lazily on its first prepared request; a passive fork can be inspected immediately without materializing an editable file. Bash resolves `$FREEHAND_CONTEXT` to `sessions/<conversation-id>/context.json`; output logs live beside that file. The workspace and filesystem are shared, not sandboxed.
 - **`input`, `continue`, `resume`** explicitly address one conversation and request key. Use a new key for new work; retry the same input with the same key, or resume an existing submission by key. Native continue is not a replay; e.g. continuing a transcript ending in a final answer can return `nothing_to_answer`. Asking for progress drives the **session-wide** scheduler: selecting a conversation does not promise other already-pending work cannot progress. Writer commands use the exclusive session lease; do not edit branch files concurrently with their boundaries.
 
@@ -44,6 +44,36 @@ native fork --conversation "$root" --at "$at" --instructions 'Review only this b
 ```
 
 For trusted host callers `host.fork(parent, at, {ownership, agent, init})` uses Pi's creation transaction: copy the historical state, apply `agent`, then call `init(tx, childId)`. Throwing aborts the fork. The CLI exposes data-only `--instructions`, `--model openai/<catalog-id>` and `--max-turns`. It does not load callbacks or init scripts. The same loopback-catalog and disabled automatic compaction policy applies to child sessions. Forks do not start generation. Supplying a value outside FreeHand's supported runtime policies does not opt out of its dispatch guard.
+
+### Watch a live writer, or inspect one window
+
+For a one-time view from a separate process, use `native window --conversation "$child" --min 2 --max 3`. The JSON includes `conversation`, `entries`, mounted built-in `docs`, and `before` if older records precede the window. To reconnect, pass `--from N` with the last seen entry ID plus one. `from` is inclusive; if too many entries accumulated, Pi returns the newest `min` entries. Backfill missing rows with `entries`; IDs can have holes. There is **no CLI subscription**. Each invocation reads one consistent persisted snapshot. An already-open snapshot host stays fixed. SQLite may maintain transient `-shm` / `-wal` sidecar files; passive inspection does not import branch edits or change committed rows.
+
+For live updates attach to the **existing writer**. Pi's watch sees commits as they are adopted by its harness, including changes to mounted documents without new entries. If the listener falls behind, Pi can fold updates into the next frame. A read-only host refuses a live `watch()` rather than presenting a frozen backup as a subscription.
+
+```js
+// host: the NativeHost already driving this session; id: the selected conversation.
+const transcript = await host.transcriptRenderer(id, { pageSize: 20 });
+async function attach() {
+  const watch = await host.watch(id, { ...transcript.resume, min: 20, max: 40 });
+  transcript.merge(watch.value); // initial window before any new commit
+  watch.start(async (frame, ctx) => {
+    if (frame.kind !== 'value') return;
+    let view = transcript.merge(frame.value);
+    let gap;
+    while ((gap = view.items.find(item => item.kind === 'gap'))) {
+      view = await transcript.fillGap(gap, ctx);
+    }
+    // Render view.items and view.docs. For an `earlier` item call loadEarlier(ctx).
+  });
+  return watch;
+}
+const watch = await attach();
+// ... drive the conversation or await client disconnect ...
+await watch.stop(); // reuse attach() and the same renderer to resume this conversation
+```
+
+See the [live and reconnect comparison](../tests/parity-reads.test.mjs) for gap filling on the initial reconnect value and explicit cancellation. The [process-level CLI test](../tests/native-cli-loopback.test.mjs) reads a window while a local provider response is held, then reads the completed answer via a new snapshot; neither read makes a provider request.
 
 ### Change the current head or agent configuration
 

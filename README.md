@@ -1,6 +1,6 @@
 # Pi FreeHand
 
-For the separate local native-session preview (history, forks, input, continue, resume, reset, configuration and explicit compaction), see [Native host and CLI](docs/native-host-cli.md). It is not enabled by the default profile.
+For the separate local native-session preview (historical views, fork options, transcript pages and windows, input, continue, resume, reset, configuration and explicit compaction), see [Native host and CLI](docs/native-host-cli.md). It is not enabled by the default profile.
 
 
 An implementation of [FreeHand](https://github.com/microsoft/FreeHand) with Pi Durable.
