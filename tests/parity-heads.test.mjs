@@ -47,6 +47,18 @@ async function paired(run) {
       res.end('No reply scheduled');
       return;
     }
+    if (typeof reply === 'object' && reply.overflow) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'context_length_exceeded',
+            message: "Requested token count exceeds the model's maximum context length of 20000 tokens",
+          },
+        }),
+      );
+      return;
+    }
     respond(res, requests.length, reply);
   });
   let h;
@@ -368,3 +380,15 @@ it.each([false, true])(
   },
   60_000,
 );
+
+it('does not start an automatic compaction or retry on overflow', async () => {
+  await paired(async ({ root, requests, replies, input, rows }) => {
+    const n = requests.length;
+    replies.push({ overflow: true });
+    const result = await input(root, 'too-many-tokens');
+    expect(result).toMatchObject({ status: 'unanswered', reason: 'model_error' });
+    expect(JSON.stringify(result)).toContain('maximum context length');
+    expect(requests.length).toBe(n + 1);
+    expect((await rows(root)).some((e) => e.kind === 'pi.compaction')).toBe(false);
+  });
+}, 60_000);
