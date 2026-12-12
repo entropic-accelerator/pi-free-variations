@@ -5,6 +5,8 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
 import {
   CompactionTask,
+  DEFAULT_COMPACTION_POLICY,
+  DEFAULT_HARNESS_IDENTITY,
   defineExtension,
   hook,
   ProviderDoc,
@@ -96,6 +98,10 @@ export function createManualCompaction(guard: RequestGuard, harness: () => Harne
             return;
           const expectedModel = api.models.getModel(agent.model.provider, agent.model.modelId);
           if (!expectedModel) return;
+          // The preview exposes retention only, never a caller-controlled
+          // stream transform, identity, or per-model summary budget.
+          const budget = Math.floor(0.8 * (agent.compaction.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens));
+          const maxTokens = expectedModel.maxTokens > 0 ? Math.min(budget, expectedModel.maxTokens) : budget;
           const start = serialize(selection.messages);
           const focus = p.instructions === undefined ? '' : `\n\nAdditional focus: ${p.instructions}`;
           const allowedOptions = new Set([
@@ -114,9 +120,9 @@ export function createManualCompaction(guard: RequestGuard, harness: () => Harne
               opts.sessionId !== provider.sessionId ||
               opts.cacheRetention !== 'none' ||
               !isDeepStrictEqual(model, expectedModel) ||
-              !Number.isSafeInteger(opts.maxTokens) ||
-              (opts.maxTokens ?? 0) <= 0 ||
-              (model.maxTokens > 0 && opts.maxTokens! > model.maxTokens) ||
+              opts.maxTokens !== maxTokens ||
+              opts.telemetry !== ctx.telemetry ||
+              !isDeepStrictEqual(opts.identity, DEFAULT_HARNESS_IDENTITY) ||
               opts.reasoning !== (agent.thinkingLevel === 'off' ? undefined : agent.thinkingLevel) ||
               Object.keys(opts).some((k) => !allowedOptions.has(k)) ||
               Object.keys(request).length !== 1 ||

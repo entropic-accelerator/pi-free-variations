@@ -28,12 +28,18 @@ import { createShellTool } from './freehand/bash.js';
 import { nativeFilePath } from './freehand/native-export-file.js';
 import { createNativeScheduler } from './freehand/native-scheduler.js';
 import { createRequestGuard } from './freehand/request-guard.js';
+import { createManualCompaction } from './freehand/native-compaction.js';
 import { NativeAdmission } from './freehand/native-admission.js';
 
 const FORMAT = 'pi-freehand/native-host-v2';
 const DATABASE = 'native.sqlite';
 const MANIFEST = 'native-host.json';
-export type NativeHostConfig = { workspace: string; model: string; baseUrl: string; keepRecentTokens?: number };
+export type NativeHostConfig = {
+  workspace: string;
+  model: string;
+  baseUrl: string;
+  keepRecentTokens?: number;
+};
 const FormatDoc = defineDoc<{ manifestHash: string }>({
   kind: 'pi-freehand.native-host',
   version: 1,
@@ -65,12 +71,15 @@ function modelsFor(config: NativeHostConfig) {
   )
     throw new Error('Native host requires an explicit http://127.0.0.1:PORT local adapter URL.');
   const provider = openaiProvider();
-  if (config.keepRecentTokens !== undefined && (!Number.isSafeInteger(config.keepRecentTokens) || config.keepRecentTokens < 1))
+  if (
+    config.keepRecentTokens !== undefined &&
+    (!Number.isSafeInteger(config.keepRecentTokens) || config.keepRecentTokens < 1)
+  )
     throw new Error('Expected a positive keepRecentTokens integer.');
   // Forked/configured conversations can select different catalog models. All
   // of them must retain the manifest's loopback transport on every reopen.
-  const catalog = provider.getModels().map(m => ({ ...m, baseUrl: config.baseUrl }));
-  const model = catalog.find(m => `openai/${m.id}` === config.model);
+  const catalog = provider.getModels().map((m) => ({ ...m, baseUrl: config.baseUrl }));
+  const model = catalog.find((m) => `openai/${m.id}` === config.model);
   if (!model) throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
   const models = createModels({
     authContext: {
@@ -100,7 +109,12 @@ async function existingManifest(dir: string) {
   if (!(await stat(join(dir, DATABASE))).isFile()) throw new Error('Missing native database.');
   return {
     text,
-    config: { workspace: m.workspace as string, model: m.model as string, baseUrl: m.baseUrl as string, ...(m.keepRecentTokens !== undefined ? { keepRecentTokens: m.keepRecentTokens as number } : {}) },
+    config: {
+      workspace: m.workspace as string,
+      model: m.model as string,
+      baseUrl: m.baseUrl as string,
+      ...(m.keepRecentTokens !== undefined ? { keepRecentTokens: m.keepRecentTokens as number } : {}),
+    },
   };
 }
 
@@ -114,6 +128,7 @@ export class NativeHost {
     directory: string,
     readOnly: boolean,
     private readonly models: Pick<ReturnType<typeof modelsFor>['models'], 'getModel'>,
+    private readonly compactor: ReturnType<typeof createManualCompaction>,
     private readonly release: () => Promise<void>,
   ) {
     this.commands = readOnly ? undefined : new NativeAdmission(h, directory, models);
@@ -125,9 +140,7 @@ export class NativeHost {
     if (creating && readOnly) throw new Error('Cannot initialize read-only.');
     if (creating) await mkdir(resolve(directory), { recursive: true, mode: 0o700 });
     const dir = await realpath(directory);
-    const unlock = readOnly
-      ? async () => {}
-      : await lock(dir, { stale: 30_000, update: 10_000, retries: 0 });
+    const unlock = readOnly ? async () => {} : await lock(dir, { stale: 30_000, update: 10_000, retries: 0 });
     let db: Awaited<ReturnType<typeof openNodeSqliteStorage>> | undefined,
       h: Harness | undefined,
       scratch: string | undefined;
@@ -162,7 +175,19 @@ export class NativeHost {
       }
       db = await openNodeSqliteStorage(path);
       const guard = createRequestGuard(models);
-      const scheduler = createNativeScheduler({ sessionDir: dir, harness: () => h!, guard, branchFeatures: true });
+      const compactor = createManualCompaction(guard, () => h!);
+      const generation = createNativeScheduler({
+        sessionDir: dir,
+        harness: () => h!,
+        guard,
+        branchFeatures: true,
+      });
+      // Keep the registered extension name stable for native-v2 sessions and
+      // historical forks: Pi stores extension names in rewindable agent state.
+      const scheduler = defineExtension({
+        ...generation,
+        hooks: [...(generation.hooks ?? []), ...(compactor.extension.hooks ?? [])],
+      });
       const tools = defineExtension({
         name: 'pi-freehand.native-shell',
         tools: [createShellTool((id) => dirname(nativeFilePath(dir, id)), true)],
@@ -199,7 +224,10 @@ export class NativeHost {
             extensions: [tools, scheduler],
             tools: tools.tools!,
             modelTools: tools.tools!,
-            compaction: { enabled: false, ...(config.keepRecentTokens === undefined ? {} : {keepRecentTokens: config.keepRecentTokens}) },
+            compaction: {
+              enabled: false,
+              ...(config.keepRecentTokens === undefined ? {} : { keepRecentTokens: config.keepRecentTokens }),
+            },
           },
           init: async (tx, id) => {
             (await tx.doc(FormatDoc, id)).manifestHash = hash(text);
@@ -208,7 +236,7 @@ export class NativeHost {
         await writeFile(join(dir, MANIFEST), text, { flag: 'wx', mode: 0o600 });
       } else if ((await h.snapshot(FormatDoc, ROOT_CONVERSATION_ID, ctx))?.manifestHash !== hash(text))
         throw new Error('Native session manifest mismatch.');
-      return new NativeHost(h, db, dir, readOnly, guard.models, cleanup);
+      return new NativeHost(h, db, dir, readOnly, guard.models, compactor, cleanup);
     } catch (e) {
       try {
         if (h) await h.close(ctx);
@@ -269,7 +297,11 @@ export class NativeHost {
   private async mutate<T>(id: number, action: () => Promise<T>) {
     if (this.mutating.has(id)) throw new Error('Conversation is busy with another host operation');
     this.mutating.add(id);
-    try { return await action(); } finally { this.mutating.delete(id); }
+    try {
+      return await action();
+    } finally {
+      this.mutating.delete(id);
+    }
   }
   reset(id: number, handoff?: string) {
     return this.mutate(id, async () => {
@@ -278,14 +310,26 @@ export class NativeHost {
       await c.reset(handoff, ctx);
       await c.waitForIdle(ctx);
       await writer.refreshAfterHead(ctx);
-      return { conversationId: c.id, at: await c.commit(tx => tx.latestEntryId(c.id), ctx) };
+      return { conversationId: c.id, at: await c.commit((tx) => tx.latestEntryId(c.id), ctx) };
+    });
+  }
+  compact(id: number, instructions?: string) {
+    return this.mutate(id, async () => {
+      if (instructions !== undefined && typeof instructions !== 'string')
+        throw new Error('Expected compaction instructions');
+      const { c, writer } = await this.admission().beforeControl(ctx, id, `compact:${randomUUID()}`);
+      const result = await this.compactor.run(c, instructions, ctx);
+      await writer.refreshAfterHead(ctx);
+      return { conversationId: c.id, ...result };
     });
   }
   configure(id: number, change: { instructions?: string; model?: string }) {
     return this.mutate(id, async () => {
-      if ((change.instructions === undefined && change.model === undefined) ||
-          Object.keys(change).some(k => k !== 'instructions' && k !== 'model') ||
-          (change.instructions !== undefined && typeof change.instructions !== 'string'))
+      if (
+        (change.instructions === undefined && change.model === undefined) ||
+        Object.keys(change).some((k) => k !== 'instructions' && k !== 'model') ||
+        (change.instructions !== undefined && typeof change.instructions !== 'string')
+      )
         throw new Error('Expected instructions and/or model');
       const modelId = change.model?.startsWith('openai/') ? change.model.slice(7) : undefined;
       if (change.model !== undefined && (!modelId || !this.models.getModel('openai', modelId)))
@@ -293,8 +337,13 @@ export class NativeHost {
       const { c } = await this.admission().beforeControl(ctx, id, `configure:${randomUUID()}`);
       // configure changes the rewindable AgentDoc; the next native generation
       // emits the system delta. Do not substitute a synthetic transcript entry.
-      await c.configure({ ...(modelId ? {model:{provider:'openai', modelId}} : {}),
-        ...(change.instructions !== undefined ? {instructions: change.instructions} : {}) }, ctx);
+      await c.configure(
+        {
+          ...(modelId ? { model: { provider: 'openai', modelId } } : {}),
+          ...(change.instructions !== undefined ? { instructions: change.instructions } : {}),
+        },
+        ctx,
+      );
       return { conversationId: c.id, configured: true };
     });
   }

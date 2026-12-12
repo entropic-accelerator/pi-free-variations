@@ -23,15 +23,14 @@ const usage = `Native FreeHand (loopback integration only)\nEach command require
 )
   .map(
     ([c, opts]) =>
-      `  ${c} ${opts.map(o => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model')) ? `[--${o} VALUE]` : `--${o} VALUE`).join(' ')}`,
+      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
   )
   .join('\n')}`;
 export async function runNativeCli(args: string[]) {
   const [command, ...rest] = args;
   if (!command || !Object.hasOwn(commands, command)) throw new Error(usage);
   const options: Record<string, { type: 'string' }> = {};
-  for (const k of ['session', ...commands[command as keyof typeof commands]])
-    options[k] = { type: 'string' };
+  for (const k of ['session', ...commands[command as keyof typeof commands]]) options[k] = { type: 'string' };
   const { values } = parseArgs({ args: rest, options, strict: true, allowPositionals: false });
   const arg = (k: string) => {
     const v = values[k];
@@ -48,7 +47,12 @@ export async function runNativeCli(args: string[]) {
   const dir = arg('session');
   if (command === 'init') {
     const h = await NativeHost.open(dir, {
-      create: { workspace: arg('workspace'), model: arg('model'), baseUrl: arg('base-url'), ...(values['keep-recent-tokens'] === undefined ? {} : {keepRecentTokens: id('keep-recent-tokens')}) },
+      create: {
+        workspace: arg('workspace'),
+        model: arg('model'),
+        baseUrl: arg('base-url'),
+        ...(values['keep-recent-tokens'] === undefined ? {} : { keepRecentTokens: id('keep-recent-tokens') }),
+      },
     });
     try {
       return { conversationId: ROOT_CONVERSATION_ID };
@@ -67,8 +71,13 @@ export async function runNativeCli(args: string[]) {
         return await h.transcript(id('conversation'), values.at === undefined ? undefined : id('at'));
       case 'context':
         return await h.context(id('conversation'), values.at === undefined ? undefined : id('at'));
+      case 'compact':
+        return await h.compact(id('conversation'), values.instructions);
       case 'configure':
-        return await h.configure(id('conversation'), { ...(values.instructions === undefined ? {} : {instructions: values.instructions}), ...(values.model === undefined ? {} : {model: arg('model')}) });
+        return await h.configure(id('conversation'), {
+          ...(values.instructions === undefined ? {} : { instructions: values.instructions }),
+          ...(values.model === undefined ? {} : { model: arg('model') }),
+        });
       case 'reset':
         return await h.reset(id('conversation'), values.handoff);
       case 'fork':

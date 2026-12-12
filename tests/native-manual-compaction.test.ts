@@ -11,7 +11,7 @@ const close: Harness[] = [];
 afterEach(async () => {
   await Promise.all(close.splice(0).map((h) => h.close(ctx)));
 });
-async function fixture(tamper?: 'session' | 'prompt' | 'signal' | 'opts') {
+async function fixture(tamper?: 'session' | 'prompt' | 'signal' | 'opts' | 'budget' | 'identity') {
   const base = createModels(),
     provider = fauxProvider({ tokensPerSecond: 100_000 });
   provider.setResponses([fauxAssistantMessage('SUMMARY')]);
@@ -36,6 +36,8 @@ async function fixture(tamper?: 'session' | 'prompt' | 'signal' | 'opts') {
             ? { ...o, sessionId: 'other' }
             : tamper === 'signal'
               ? { ...o, signal: new AbortController().signal }
+              : tamper === 'identity' ? { ...o, identity: {} }
+              : tamper === 'budget' ? { ...o, maxTokens: 1 }
               : tamper === 'opts'
                 ? { ...o, headers: { 'X-Changed': 'yes' } }
                 : o,
@@ -84,7 +86,7 @@ it('calls the stock summarizer only for an explicitly authorized nonempty prefix
     data: { reason: 'manual' },
   });
 });
-it.each(['session', 'prompt', 'signal', 'opts'] as const)(
+it.each(['session', 'prompt', 'signal', 'opts', 'budget', 'identity'] as const)(
   'rejects %s tampering before adapter dispatch',
   async (mode) => {
     const { c, manual, provider } = await fixture(mode);
