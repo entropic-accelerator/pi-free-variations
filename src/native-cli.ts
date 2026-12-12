@@ -2,7 +2,7 @@
 /** Staged CLI for native sessions. Separate entry point until the backend is ready. */
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { ROOT_CONVERSATION_ID, type Cursor, type EntryId } from '@earendil-works/pi-durable';
 import { NativeHost } from './native-host.js';
 
 const commands = {
@@ -11,6 +11,7 @@ const commands = {
   configure: ['conversation', 'instructions', 'model'],
   compact: ['conversation', 'instructions'],
   inspect: [],
+  entries: ['conversation', 'limit', 'min-entry', 'max-entry', 'order', 'cursor'],
   transcript: ['conversation', 'at'],
   context: ['conversation', 'at'],
   fork: ['conversation', 'at'],
@@ -23,7 +24,7 @@ const usage = `Native FreeHand (loopback integration only)\nEach command require
 )
   .map(
     ([c, opts]) =>
-      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
+      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || (c === 'entries' && ['min-entry', 'max-entry', 'order', 'cursor'].includes(o)) || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
   )
   .join('\n')}`;
 export async function runNativeCli(args: string[]) {
@@ -61,12 +62,30 @@ export async function runNativeCli(args: string[]) {
     }
   }
   const h = await NativeHost.open(dir, {
-    readOnly: ['inspect', 'context', 'transcript'].includes(command),
+    readOnly: ['inspect', 'context', 'transcript', 'entries'].includes(command),
   });
   try {
     switch (command) {
       case 'inspect':
         return await h.inspect();
+      case 'entries': {
+        const order = values.order;
+        if (order !== undefined && order !== 'ascending' && order !== 'descending')
+          throw new Error('Expected --order ascending or descending.');
+        let cursor: Cursor | undefined;
+        if (values.cursor !== undefined) {
+          const parsed = JSON.parse(arg('cursor'));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+            throw new Error('Expected a JSON cursor object returned as next.');
+          // The opaque continuation belongs to the native scan; do not reinterpret its keys.
+          cursor = parsed;
+        }
+        return await h.entries(id('conversation'), {
+          ...(order !== undefined ? { order } : {}),
+          ...(values['min-entry'] !== undefined ? { minEntryId: id('min-entry') as EntryId } : {}),
+          ...(values['max-entry'] !== undefined ? { maxEntryId: id('max-entry') as EntryId } : {}),
+        }, id('limit'), cursor);
+      }
       case 'transcript':
         return await h.transcript(id('conversation'), values.at === undefined ? undefined : id('at'));
       case 'context':

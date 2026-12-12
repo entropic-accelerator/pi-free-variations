@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -53,7 +53,7 @@ beforeEach(async()=>{
 });
 afterEach(async()=>{try{await oracle?.close(ctx);}finally{await rm(dir,{force:true,recursive:true});}});
 
-it('matches stock entry scans, historical context and visible ancestor forks; public reader aggregates rather than pages',async()=>{
+it('matches stock historical views, bounded entry pages and visible ancestor forks',async()=>{
   const c=await oracle.conversation(root,ctx);
   const ascending=await pageAll(c,{order:'ascending'});
   expect(ascending).toHaveLength(137);
@@ -84,7 +84,7 @@ it('matches stock entry scans, historical context and visible ancestor forks; pu
     ]){
       const stockView=await native.context(ctx,point===undefined?{}:{at:point});
       expect(stockView.messages).toEqual(expected.map(user));
-      expect((await h.context(hostId,point)).messages).toEqual(stockView.messages);
+      expect(await h.context(hostId,point)).toEqual({conversationId:hostId,...stockView});
     }
     // Immutable raw model contribution survives even after replacement.
     expect(hostRows.find(x=>x.id===ids.a)?.model).toEqual([user('long'),user('sibling')]);
@@ -96,8 +96,63 @@ it('matches stock entry scans, historical context and visible ancestor forks; pu
   });
   await expect(fork(oracle,so,ids.later)).rejects.toThrow(/not visible/);
   await hostDo(false,h=>expect(h.fork(po,ids.later)).rejects.toThrow(/not visible/));
-  // Explicitly repro API/CLI gap. A correct full ascending scan is NOT cursor/order/filter parity.
-  await expect(runNativeCli(['transcript','--session',preview,'--conversation',String(po),'--order','descending'])).rejects.toThrow(/Unknown option/);
+  // Numerical query bounds (unlike --at point selectors) need not be visible entries.
+  // Include the later parent's range explicitly; paged reads must not leak it into the fork.
+  const query = {minEntryId: ids.a, maxEntryId: stockChildOwn.id};
+  const bounds = ['--min-entry',String(query.minEntryId),'--max-entry',String(query.maxEntryId)];
+  const cliPage = (...args) => runNativeCli(['entries','--session',preview,'--conversation',String(po),'--limit','17',...bounds,...args]);
+  const originalDB = await readFile(join(preview,'native.sqlite'));
+  await hostDo(true, async h => {
+    for (const order of ['descending','ascending']) {
+      let cursor;
+      const rows = [];
+      do {
+        // Omit `order` on resume: Pi's own continuation chooses the direction.
+        const options = cursor === undefined ? {...query, order} : query;
+        const stockPage = await sc.entries(options,17,cursor,ctx);
+        const actual = await h.entries(po,options,17,cursor);
+        expect(actual).toEqual(stockPage);
+        expect(actual.items.length).toBeLessThanOrEqual(17);
+        rows.push(...actual.items);
+        cursor = actual.next;
+      } while (cursor !== undefined);
+      expect(rows).toEqual(await pageAll(sc,{...query,order}));
+      expect(rows.map(x=>x.id)).not.toContain(ids.later);
+    }
+    // A same-ID bound on an ancestor-owned record is inclusive in both directions.
+    expect((await h.entries(pg,{minEntryId:ids.before,maxEntryId:ids.before},1)).items)
+      .toEqual([ascending.find(e=>e.id===ids.before)]);
+  });
+  const first = await cliPage('--order','ascending');
+  expect(first).toEqual(await sc.entries({...query,order:'ascending'},17,undefined,ctx));
+  expect(first.next).toBeDefined();
+  const cursorArgs = ['--cursor',JSON.stringify(first.next)];
+  expect(await cliPage(...cursorArgs)).toEqual(await sc.entries(query,17,first.next,ctx));
+  await expect(cliPage(...cursorArgs,'--order','descending')).rejects.toThrow(/cursor/i);
+  await expect(cliPage('--cursor','[]')).rejects.toThrow(/cursor/i);
+  expect(await readFile(join(preview,'native.sqlite'))).toEqual(originalDB);
+});
+
+it('returns the native selected head and aligned raw/effective contributions through the CLI', async () => {
+  // Compare equal deterministic raw entries, including a head marker with its own contribution.
+  const add = async h => (await h.conversation(root,ctx)).commit(tx=>tx.appendEntry(root,{
+    kind:'pi.reset', head:'self', model:[user('handoff')],
+  }), ctx);
+  const marker=await add(oracle);
+  const setup=await raw(join(preview,'native.sqlite'));
+  try {expect(await add(setup)).toEqual(marker);} finally {await setup.close(ctx);}
+  const originalDB=await readFile(join(preview,'native.sqlite'));
+  const c=await oracle.conversation(root,ctx);
+  const cliContext = at => runNativeCli(['context','--session',preview,'--conversation',String(root),'--at',String(at)]);
+  const atMarker=await cliContext(marker.id);
+  expect(atMarker).toEqual({conversationId:root,...await c.context(ctx,{at:marker.id})});
+  expect(atMarker.head).toEqual(marker);
+  const atEdit=await cliContext(ids.edit);
+  expect(atEdit).toEqual({conversationId:root,...await c.context(ctx,{at:ids.edit})});
+  const idx=atEdit.entries.findIndex(e=>e.id===ids.a);
+  expect(atEdit.entries[idx].model).toEqual([user('long'),user('sibling')]);
+  expect(atEdit.contributions[idx]).toEqual([user('short'),user('sibling')]);
+  expect(await readFile(join(preview,'native.sqlite'))).toEqual(originalDB);
 });
 
 it('stock fork watch rolls a bounded window and fills reconnect gaps; preview snapshot is not a watch',async()=>{

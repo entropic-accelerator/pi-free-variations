@@ -19,6 +19,7 @@ import {
   type ConversationRecord,
   type Cursor,
   type EntryId,
+  type EntryQuery,
   type EntryRecord,
 } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
@@ -272,7 +273,13 @@ export class NativeHost {
   async context(id: number, at?: number) {
     const c = await this.conversation(id);
     const view = await c.context(ctx, at === undefined ? {} : { at: at as EntryId });
-    return { conversationId: c.id, messages: view.messages };
+    return { conversationId: c.id, ...view };
+  }
+  /** One native ordered page. Bounds are numeric ranges (not historical entry selectors). */
+  async entries(id: number, query: Omit<EntryQuery, 'conversationId'>, limit: number, cursor?: Cursor) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Expected a positive entry page limit.');
+    const c = await this.conversation(id);
+    return c.entries(query, limit, cursor, ctx);
   }
   async transcript(id: number, at?: number) {
     const c = await this.conversation(id);
