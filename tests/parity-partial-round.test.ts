@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -12,21 +12,28 @@ import {
   ROOT_CONVERSATION_ID as root,
   createRegistry,
   type EntryId,
+  type EntryRecord,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { NativeHost } from '../src/native-host.js';
-import { exportNativeContext } from '../src/freehand/native-edit-compiler.js';
+import { nativeFilePath } from '../src/freehand/native-export-file.js';
 import { respond } from './fixtures/native-loopback-response.js';
 
-it('distinguishes reading a fork at a tool call from resuming it with a synthesized missing result', async () => {
+it('matches stock input and continue on a fork before its tool result without replaying the tool', async () => {
   const work = await mkdtemp(join(tmpdir(), 'compare-midround-'));
   let calls = 0;
+  // Snapshot the export binding when each preview request reaches transport. Terminal metering
+  // and publication may advance the branch head by the time the submission finishes.
+  let exportFile: string | undefined;
+  const cutoffs: EntryId[] = [];
+  const inputs: unknown[][] = [];
   const server = createServer(async (req, res) => {
-    for await (const _ of req) {
-      /* drain */
-    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    inputs.push(JSON.parse(Buffer.concat(chunks).toString()).input);
+    if (exportFile) cutoffs.push(JSON.parse(await readFile(exportFile, 'utf8')).baseEntry);
     calls++;
-    respond(res, calls, calls === 1 ? { command: 'printf fixture' } : 'complete');
+    respond(res, calls, calls === 1 ? { command: 'printf x >> tool-effects; printf fixture' } : 'complete');
   });
   try {
     const ready = once(server, 'listening');
@@ -39,10 +46,11 @@ it('distinguishes reading a fork at a tool call from resuming it with a synthesi
     const h = await NativeHost.open(seed, {
       create: { workspace: work, model: 'openai/gpt-6-sol', baseUrl },
     });
-    let at: EntryId, afterResult: EntryId;
+    let at: EntryId, afterResult: EntryId, parentRecords: EntryRecord[];
     try {
       expect((await h.input(root, 'seed', 'run the fixture')).status).toBe('done');
       const es = (await h.transcript(root)).entries;
+      parentRecords = es;
       const tool = es.find(
         (e) =>
           e.kind === 'pi.assistant' &&
@@ -83,15 +91,9 @@ it('distinguishes reading a fork at a tool call from resuming it with a synthesi
       const child = await origin.fork(at, { ownership: { kind: 'ownerless' } }, ctx);
       const selected = await child.context(ctx);
       expected = selected.messages;
-      expect(() =>
-        exportNativeContext(selected, {
-          conversationId: child.id,
-          baseEntry: at,
-          baseRevision: 0,
-          exportId: 'probe',
-        }),
-      ).toThrow(/one-to-one|no source slot/);
-      expect(expected.at(-1)).toMatchObject({ role: 'toolResult', isError: true });
+      expect(expected.at(-1)).toMatchObject({
+        role: 'toolResult', isError: true, details: { reason: 'missing_result' },
+      });
       const before = calls;
       const result = await (await child.submit({ type: 'input', content: 'What happened?' }, ctx)).wait(ctx);
       expect(result.status, JSON.stringify(result)).toBe('done');
@@ -103,25 +105,47 @@ it('distinguishes reading a fork at a tool call from resuming it with a synthesi
     } finally {
       await stock.close(ctx);
     }
-    const preview = await NativeHost.open(join(work, 'preview'));
+    const previewDir = join(work, 'preview');
+    const preview = await NativeHost.open(previewDir);
+    // Pass-through spy on the underlying local adapter registry (after the one-use guard),
+    // not on the hook's proposed messages. Correlate each actual call with its native read.
+    const adapter = vi.spyOn(Object.getPrototypeOf(models) as typeof models, 'streamSimple');
     try {
-      const child = (await preview.fork(root, at)).conversationId;
-      expect((await preview.context(child)).messages).toEqual(expected);
-      const before = calls;
-      const result = await preview.input(child, 'check', 'What happened?');
-      expect(result).toMatchObject({ status: 'unanswered', reason: 'faulted' });
-      expect(calls - before).toBe(0);
-      const again = (await preview.fork(root, at)).conversationId;
-      expect(await preview.continue(again, 'cont')).toMatchObject({
-        status: 'unanswered',
-        reason: 'faulted',
-      });
-      expect(calls - before).toBe(0);
-      // Adjacent entry control: identical preview registry/guard, now with a real result slot.
-      const sibling = (await preview.fork(root, afterResult)).conversationId;
-      expect((await preview.input(sibling, 'check', 'What happened?')).status).toBe('done');
-      expect(calls - before).toBe(1);
+      for (const op of ['input', 'continue', 'real-result control'] as const) {
+        const point = op === 'real-result control' ? afterResult : at;
+        const before = calls;
+        const child = (await preview.fork(root, point)).conversationId;
+        const prefix = parentRecords.filter((e) => e.id <= point);
+        expect((await preview.transcript(child, point)).entries).toEqual(prefix);
+        if (point === at) expect((await preview.context(child)).messages).toEqual(expected);
+        expect(calls).toBe(before); // Fork and inspect must not generate.
+        exportFile = nativeFilePath(previewDir, child);
+        const result = op === 'continue' ? await preview.continue(child, 'cont')
+          : await preview.input(child, 'check', 'What happened?');
+        expect(result.status, JSON.stringify(result)).toBe('done');
+        expect(calls - before).toBe(1);
+        const actual = adapter.mock.calls.at(-1)![1].messages;
+        expect(actual).toEqual((await preview.context(child, cutoffs.at(-1)!)).messages);
+        if (point === at) {
+          // Same converted tool result as the stock request on its copy of this prefix, including
+          // exactly the synthesized result instead of the unavailable real tool output.
+          const stockTurn = op === 'input' ? 2 : 3;
+          const results = (items: unknown[]) => items.filter((item) =>
+            (item as { type?: string }).type === 'function_call_output');
+          const stockOutputs = results(inputs[stockTurn]!);
+          expect(stockOutputs).toHaveLength(1);
+          expect(results(inputs.at(-1)!)).toEqual(stockOutputs);
+          expect(actual).toContainEqual(expected.at(-1));
+        }
+        expect((await preview.transcript(child, point)).entries).toEqual(prefix);
+        expect((await preview.transcript(child)).entries.filter((e) => e.kind === 'pi.tool-result'))
+          .toEqual(prefix.filter((e) => e.kind === 'pi.tool-result'));
+      }
+      expect(adapter.mock.calls).toHaveLength(3);
+      expect((await preview.transcript(root)).entries).toEqual(parentRecords);
+      expect(await readFile(join(work, 'tool-effects'), 'utf8')).toBe('x');
     } finally {
+      adapter.mockRestore();
       await preview.close();
     }
   } finally {
