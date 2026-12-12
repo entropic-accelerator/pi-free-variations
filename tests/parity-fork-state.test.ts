@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import {
   AgentDoc,
+  CompactionTask,
   Harness,
   ROOT_CONVERSATION_ID as root,
   createRegistry,
@@ -136,12 +137,22 @@ it('compares forked historical document state on identical inputs, including an 
       expect(await inspect()).toEqual(previous);
       expect(await state(root)).toEqual(results.at(-1)!.parent);
 
+      // Manufacture a pending native owner without starting the scheduler. This is
+      // task ownership, not inheritance of a parent's task queue by the child.
+      const owner = await bare(dir, async h => (await h.conversation(root, ctx))!.commit(
+        tx => tx.createTask(CompactionTask, { reason: 'manual' }, { ownership: { kind: 'conversation' } }), ctx,
+      ));
+      const owned = await fork(root, at, {ownership: {kind: 'task', taskId: owner}});
+      const afterOwned = await inspect();
+      if (!afterOwned || !('conversations' in afterOwned)) throw new Error('Expected native conversations');
+      expect(afterOwned.conversations.find(c => c.id === owned)?.owner).toEqual({conversationId: root, taskId: owner});
+
       if (arm === 'preview') {
         const args = ['fork', '--conversation', String(root), '--at', String(at), '--session', dir];
         await expect(runNativeCli([...args, '--init', 'never evaluated'])).rejects.toThrow(/Unknown option/);
         await expect(runNativeCli([...args, '--model', 'openai/nonexistent'])).rejects.toThrow(/Unknown OpenAI model/);
         await expect(fork(root, at, { agent: { compaction: { enabled: true } } })).rejects.toThrow(/automatic compaction/);
-        expect(await inspect()).toEqual(previous);
+        expect(await inspect()).toEqual(afterOwned);
         const cliChild = await runNativeCli([...args, '--instructions', 'CLI override', '--model', 'openai/gpt-6-luna', '--max-turns', '3']);
         if (!cliChild || !('conversationId' in cliChild)) throw new Error('Expected fork ID');
         expect(await bare(dir, (h) => h.snapshot(AgentDoc, cliChild.conversationId, ctx))).toMatchObject({
