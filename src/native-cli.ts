@@ -13,7 +13,7 @@ const commands = {
   inspect: [],
   transcript: ['conversation', 'at'],
   context: ['conversation', 'at'],
-  fork: ['conversation', 'at'],
+  fork: ['conversation', 'at', 'instructions', 'model', 'max-turns'],
   input: ['conversation', 'request-id', 'prompt'],
   continue: ['conversation', 'request-id'],
   resume: ['conversation', 'request-id'],
@@ -23,7 +23,7 @@ const usage = `Native FreeHand (loopback integration only)\nEach command require
 )
   .map(
     ([c, opts]) =>
-      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
+      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (['configure', 'fork'].includes(c) && o === 'model') || o === 'max-turns' ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
   )
   .join('\n')}`;
 export async function runNativeCli(args: string[]) {
@@ -80,8 +80,18 @@ export async function runNativeCli(args: string[]) {
         });
       case 'reset':
         return await h.reset(id('conversation'), values.handoff);
-      case 'fork':
-        return await h.fork(id('conversation'), id('at'));
+      case 'fork': {
+        const providerModel = values.model === undefined ? undefined : arg('model');
+        if (providerModel !== undefined && !/^openai\/[^/]+$/.test(providerModel))
+          throw new Error('Expected --model openai/<catalog-id>.');
+        return await h.fork(id('conversation'), id('at'), {
+          agent: {
+            ...(values.instructions === undefined ? {} : { instructions: values.instructions }),
+            ...(providerModel === undefined ? {} : { model: { provider: 'openai', modelId: providerModel.slice(7) } }),
+            ...(values['max-turns'] === undefined ? {} : { maxTurns: id('max-turns') }),
+          },
+        });
+      }
       case 'input':
         return await h.input(id('conversation'), arg('request-id'), arg('prompt'));
       case 'continue':
