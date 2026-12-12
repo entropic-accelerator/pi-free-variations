@@ -28,6 +28,23 @@ native resume --conversation "$child" --request-id followup
 - **`fork`** creates a conversation at an immutable entry without submitting or generating. A result entry before its edit and the edit receipt itself are different fork points. Forks inherit history, not live tasks, pending submissions or an environment snapshot. A fresh branch file is created lazily on its first prepared request; a passive fork can be inspected immediately without materializing an editable file. Bash resolves `$FREEHAND_CONTEXT` to `sessions/<conversation-id>/context.json`; output logs live beside that file. The workspace and filesystem are shared, not sandboxed.
 - **`input`, `continue`, `resume`** explicitly address one conversation and request key. Use a new key for new work; retry the same input with the same key, or resume an existing submission by key. Native continue is not a replay; e.g. continuing a transcript ending in a final answer can return `nothing_to_answer`. Asking for progress drives the **session-wide** scheduler: selecting a conversation does not promise other already-pending work cannot progress. Writer commands use the exclusive session lease; do not edit branch files concurrently with their boundaries.
 
+### Inspect a historical view, page entries, or initialize a fork
+
+`context --conversation ID [--at ENTRY]` returns the selected conversation ID and Pi's `ContextView`: the applicable `head` (omitted from JSON if absent), raw active `entries`, one effective message array in `contributions` per entry, and the ordered model `messages`. A dropped or replaced contribution does not rewrite the entry's original `model` payload. Use `transcript` for all raw visible records, including those outside the active context.
+
+`entries` reads **one native page**, newest first by default. `--min-entry` / `--max-entry` are inclusive numeric bounds on this branch's visible rows, not entry selectors. Pass the opaque JSON `next` as `--cursor` on the next call with the same conversation and filters. An absent `next` ends the scan. Unlike a single historical query, multiple fresh CLI opens do not freeze the entire database; use a fixed upper bound to exclude later appends.
+
+```sh
+page=$(native entries --conversation "$child" --order descending --limit 20)
+printf '%s\n' "$page" | jq '.items'
+if cursor=$(printf '%s\n' "$page" | jq -ec '.next // empty'); then
+  native entries --conversation "$child" --limit 20 --cursor "$cursor"
+fi
+native fork --conversation "$root" --at "$at" --instructions 'Review only this branch.' --max-turns 3
+```
+
+For trusted host callers `host.fork(parent, at, {ownership, agent, init})` uses Pi's creation transaction: copy the historical state, apply `agent`, then call `init(tx, childId)`. Throwing aborts the fork. The CLI exposes data-only `--instructions`, `--model openai/<catalog-id>` and `--max-turns`. It does not load callbacks or init scripts. The same loopback-catalog and disabled automatic compaction policy applies to child sessions. Forks do not start generation. Supplying a value outside FreeHand's supported runtime policies does not opt out of its dispatch guard.
+
 ### Change the current head or agent configuration
 
 ```sh
