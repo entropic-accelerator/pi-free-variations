@@ -30,7 +30,7 @@ function serialize(messages: readonly Message[]) {
       typeof m.content === 'string'
         ? m.content
         : m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
-    if (text) {
+    if (text || (m.role === 'assistant' && m.content.some((b) => b.type === 'text'))) {
       if (m.role === 'toolResult')
         lines.push(
           `[Tool result]: ${text.length <= 2000 ? text : text.slice(0, 2000) + '\n\n[... ' + (text.length - 2000) + ' more characters truncated]'}`,
