@@ -52,19 +52,23 @@ For a one-time view from a separate process, use `native window --conversation "
 For live updates attach to the **existing writer**. Pi's watch sees commits as they are adopted by its harness, including changes to mounted documents without new entries. If the listener falls behind, Pi can fold updates into the next frame. A read-only host refuses a live `watch()` rather than presenting a frozen backup as a subscription.
 
 ```js
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+
 // host: the NativeHost already driving this session; id: the selected conversation.
 const transcript = await host.transcriptRenderer(id, { pageSize: 20 });
+async function accept(value, ctx) {
+  let view = transcript.merge(value);
+  let gap;
+  while ((gap = view.items.find(item => item.kind === 'gap'))) {
+    view = await transcript.fillGap(gap, ctx);
+  }
+  // Render view.items and view.docs. For an `earlier` item call loadEarlier(ctx).
+}
 async function attach() {
   const watch = await host.watch(id, { ...transcript.resume, min: 20, max: 40 });
-  transcript.merge(watch.value); // initial window before any new commit
+  await accept(watch.value, BACKGROUND_CONTEXT); // also handle a gap on initial reconnect
   watch.start(async (frame, ctx) => {
-    if (frame.kind !== 'value') return;
-    let view = transcript.merge(frame.value);
-    let gap;
-    while ((gap = view.items.find(item => item.kind === 'gap'))) {
-      view = await transcript.fillGap(gap, ctx);
-    }
-    // Render view.items and view.docs. For an `earlier` item call loadEarlier(ctx).
+    if (frame.kind === 'value') await accept(frame.value, ctx);
   });
   return watch;
 }
