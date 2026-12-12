@@ -153,3 +153,46 @@ it('maps Pi-ordered parallel results to actual slots and never exports a synthet
   expect(await messages(root,x.id)).toEqual(original);
   expect(faux.state.callCount).toBe(0);
 });
+
+it('keeps positional system entries host-owned and compiles independent edits on either side', async () => {
+  const {root, right, b} = await fixture();
+  const sys = {role:'system' as const, content:'', timestamp:4, sections:{instructions:'new instructions'}};
+  const change = await seed(root, 'pi.system', sys);
+  const next = user('new input'); const end = await seed(root, 'pi.user', next);
+  const before = await messages(root); const original = structuredClone(await rows(root));
+  const out = await snapshot(root,end.id), {file} = out;
+  expect(file.items.some(i => (i.message as Message).role === 'system')).toBe(false);
+  const items = file.items, leftOfSystem = items.at(-2)!, rightOfSystem = items.at(-1)!;
+  expect(leftOfSystem.message).toEqual(right);
+  expect(() => out.compile({...file,items:[...items.slice(0,-2),rightOfSystem,leftOfSystem]})).toThrow(/boundary/);
+  expect(() => out.compile({...file,items:[...items,{ref:null,message:sys}]})).toThrow(/system/);
+  const revisedBefore = user('before instructions'), revisedAfter = user('after instructions');
+  const edits = out.compile({...file, items:[...items.slice(0,-2),{...leftOfSystem,message:revisedBefore},{...rightOfSystem,message:revisedAfter}]});
+  expect(edits.map(e => e.target)).toEqual([b.id,end.id]);
+  await apply(root,edits);
+  expect(await messages(root)).toEqual([...before.slice(0,-3),revisedBefore,sys,revisedAfter]);
+  expect(await messages(root, change.id)).toEqual(before.slice(0,-1));
+  expect((await rows(root)).slice(0,original.length)).toEqual(original);
+});
+
+it.each(['pi.reset','pi.compaction'])('allows the %s head’s user content to be revised without rewriting the marker or retained suffix', async kind => {
+  const {root,b} = await fixture();
+  const prehead = await messages(root), summary = user('handoff/summary');
+  const marker = await root.commit(tx=>tx.appendEntry(root.id,{kind,head:kind==='pi.reset'?'self':b.id,model:[summary]}),ctx);
+  const next = user('post-head'); const end = await seed(root, 'pi.user', next);
+  const child = await root.fork(end.id,{ownership:{kind:'ownerless'}},ctx);
+  const old = await messages(root), out = await snapshot(child,end.id);
+  expect(old[0]).toEqual(summary);
+  const {file} = out; expect(file.items[0]!.message).toEqual(summary);
+  const updated = user('edited handoff/summary');
+  const edits = out.compile({...file,items:[{...file.items[0]!,message:updated},...file.items.slice(1)]});
+  expect(edits).toEqual([{target:marker.id,action:'replace',messages:[updated]}]);
+  expect(() => out.compile({...file,items:[...file.items.slice(1),file.items[0]]})).toThrow(/boundary/);
+  const receipt = await apply(child,edits);
+  expect((await child.context(ctx)).head).toEqual(marker);
+  expect(await messages(child)).toEqual([updated,...old.slice(1)]);
+  expect(await messages(child,end.id)).toEqual(old); expect(await messages(root)).toEqual(old);
+  expect(await messages(child,b.id)).toEqual(prehead);
+  const fresh = await snapshot(child,receipt.id,1); expect(fresh.file.items[0]!.message).toEqual(updated);
+  expect((await rows(child)).find(e=>e.id===marker.id)).toEqual(marker);
+});
