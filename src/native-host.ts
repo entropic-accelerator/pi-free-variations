@@ -1,6 +1,7 @@
 /** Explicit native-only host. Not installed by the shipping FreeHand profile. */
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { lock } from 'proper-lockfile';
@@ -32,7 +33,7 @@ import { NativeAdmission } from './freehand/native-admission.js';
 const FORMAT = 'pi-freehand/native-host-v2';
 const DATABASE = 'native.sqlite';
 const MANIFEST = 'native-host.json';
-export type NativeHostConfig = { workspace: string; model: string; baseUrl: string };
+export type NativeHostConfig = { workspace: string; model: string; baseUrl: string; keepRecentTokens?: number };
 const FormatDoc = defineDoc<{ manifestHash: string }>({
   kind: 'pi-freehand.native-host',
   version: 1,
@@ -64,9 +65,13 @@ function modelsFor(config: NativeHostConfig) {
   )
     throw new Error('Native host requires an explicit http://127.0.0.1:PORT local adapter URL.');
   const provider = openaiProvider();
-  const catalog = provider.getModels().find((m) => `openai/${m.id}` === config.model);
-  if (!catalog) throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
-  const model = { ...catalog, baseUrl: config.baseUrl };
+  if (config.keepRecentTokens !== undefined && (!Number.isSafeInteger(config.keepRecentTokens) || config.keepRecentTokens < 1))
+    throw new Error('Expected a positive keepRecentTokens integer.');
+  // Forked/configured conversations can select different catalog models. All
+  // of them must retain the manifest's loopback transport on every reopen.
+  const catalog = provider.getModels().map(m => ({ ...m, baseUrl: config.baseUrl }));
+  const model = catalog.find(m => `openai/${m.id}` === config.model);
+  if (!model) throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
   const models = createModels({
     authContext: {
       env: async (k) => (k === 'OPENAI_API_KEY' ? 'sk-loopback' : undefined),
@@ -76,8 +81,8 @@ function modelsFor(config: NativeHostConfig) {
   models.setProvider({
     ...provider,
     baseUrl: config.baseUrl,
-    getModels: () => [model],
-    getAllModels: () => [model],
+    getModels: () => catalog,
+    getAllModels: () => catalog,
   });
   return { models, model };
 }
@@ -95,19 +100,20 @@ async function existingManifest(dir: string) {
   if (!(await stat(join(dir, DATABASE))).isFile()) throw new Error('Missing native database.');
   return {
     text,
-    config: { workspace: m.workspace as string, model: m.model as string, baseUrl: m.baseUrl as string },
+    config: { workspace: m.workspace as string, model: m.model as string, baseUrl: m.baseUrl as string, ...(m.keepRecentTokens !== undefined ? { keepRecentTokens: m.keepRecentTokens as number } : {}) },
   };
 }
 
 export class NativeHost {
   private readonly commands: NativeAdmission | undefined;
   private closing?: Promise<void>;
+  private readonly mutating = new Set<number>();
   private constructor(
     private readonly h: Harness,
     private readonly storage: Awaited<ReturnType<typeof openNodeSqliteStorage>>,
     directory: string,
     readOnly: boolean,
-    models: Pick<ReturnType<typeof modelsFor>['models'], 'getModel'>,
+    private readonly models: Pick<ReturnType<typeof modelsFor>['models'], 'getModel'>,
     private readonly release: () => Promise<void>,
   ) {
     this.commands = readOnly ? undefined : new NativeAdmission(h, directory, models);
@@ -193,7 +199,7 @@ export class NativeHost {
             extensions: [tools, scheduler],
             tools: tools.tools!,
             modelTools: tools.tools!,
-            compaction: { enabled: false },
+            compaction: { enabled: false, ...(config.keepRecentTokens === undefined ? {} : {keepRecentTokens: config.keepRecentTokens}) },
           },
           init: async (tx, id) => {
             (await tx.doc(FormatDoc, id)).manifestHash = hash(text);
@@ -258,13 +264,47 @@ export class NativeHost {
   async fork(id: number, at: number) {
     return { conversationId: await this.admission().fork(ctx, id, at) };
   }
+  // Serialize intent within one writer process as well as between CLI processes
+  // (session lease). Different branches still drive the session-wide scheduler.
+  private async mutate<T>(id: number, action: () => Promise<T>) {
+    if (this.mutating.has(id)) throw new Error('Conversation is busy with another host operation');
+    this.mutating.add(id);
+    try { return await action(); } finally { this.mutating.delete(id); }
+  }
+  reset(id: number, handoff?: string) {
+    return this.mutate(id, async () => {
+      if (handoff !== undefined && typeof handoff !== 'string') throw new Error('Expected handoff text');
+      const { c, writer } = await this.admission().beforeControl(ctx, id, `reset:${randomUUID()}`);
+      await c.reset(handoff, ctx);
+      await c.waitForIdle(ctx);
+      await writer.refreshAfterHead(ctx);
+      return { conversationId: c.id, at: await c.commit(tx => tx.latestEntryId(c.id), ctx) };
+    });
+  }
+  configure(id: number, change: { instructions?: string; model?: string }) {
+    return this.mutate(id, async () => {
+      if ((change.instructions === undefined && change.model === undefined) ||
+          Object.keys(change).some(k => k !== 'instructions' && k !== 'model') ||
+          (change.instructions !== undefined && typeof change.instructions !== 'string'))
+        throw new Error('Expected instructions and/or model');
+      const modelId = change.model?.startsWith('openai/') ? change.model.slice(7) : undefined;
+      if (change.model !== undefined && (!modelId || !this.models.getModel('openai', modelId)))
+        throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
+      const { c } = await this.admission().beforeControl(ctx, id, `configure:${randomUUID()}`);
+      // configure changes the rewindable AgentDoc; the next native generation
+      // emits the system delta. Do not substitute a synthetic transcript entry.
+      await c.configure({ ...(modelId ? {model:{provider:'openai', modelId}} : {}),
+        ...(change.instructions !== undefined ? {instructions: change.instructions} : {}) }, ctx);
+      return { conversationId: c.id, configured: true };
+    });
+  }
   input(id: number, key: string, text: string) {
-    return this.admission().submit(ctx, id, key, { kind: 'input', text });
+    return this.mutate(id, () => this.admission().submit(ctx, id, key, { kind: 'input', text }));
   }
   continue(id: number, key: string) {
-    return this.admission().submit(ctx, id, key, { kind: 'continue' });
+    return this.mutate(id, () => this.admission().submit(ctx, id, key, { kind: 'continue' }));
   }
   resume(id: number, key: string) {
-    return this.admission().resume(ctx, id, key);
+    return this.mutate(id, () => this.admission().resume(ctx, id, key));
   }
 }

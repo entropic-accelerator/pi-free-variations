@@ -12,6 +12,7 @@ import {
   type Conversation,
   type EntryId,
   type EntryRecord,
+  type TaskId,
   type Tx,
 } from '@earendil-works/pi-durable';
 import { EditValidationError } from './context-format.js';
@@ -173,6 +174,43 @@ export class NativeEditWriter {
   /** Move only an unchanged export over specified trusted native entries. This never
    * imports file bytes or appends transcript edits; publication is still restartable. */
   advance(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean, meter?: EntryId) {
+    return this.advanceChecked(ctx, cutoff, allowed, meter);
+  }
+  /** Pi can emit two system entries when the section order changes, or one
+   * post-head baseline that omits retained old system rows. Permit only the
+   * native generation's own system setup, never arbitrary edit targets. */
+  async advancePrepared(ctx: Context, cutoff: EntryId, base: EntryId, input: EntryId | undefined, taskId: TaskId) {
+    const before = await this.conversation.context(ctx, { at: base });
+    const oldSystem = before.head ? before.entries.filter(r => r.kind === 'pi.system' && r.id < before.head!.id).map(r => r.id) : [];
+    const baseline = (r: EntryRecord) => oldSystem.length > 0 && r.kind === 'pi.system' && r.byTaskId === taskId &&
+      r.edits?.length === oldSystem.length && r.edits.every((e, i) => e.action === 'omit' && e.target === oldSystem[i]);
+    await this.advanceChecked(ctx, cutoff, (id, rows) => {
+      if (id !== base) return false;
+      if (input !== undefined && (rows[0]?.id !== input || rows[0].kind !== 'pi.user')) return false;
+      const setup = rows.slice(input === undefined ? 0 : 1);
+      return setup.length <= 2 && setup.every(r => r.kind === 'pi.system' && r.byTaskId === taskId &&
+        r.model?.length === 1 && r.model[0]?.role === 'system' && (!r.edits || (setup.length === 1 && baseline(r))));
+    }, undefined, false, baseline);
+  }
+  // Head changes are allowed only via this separate path: exactly one native
+  // reset/manual compaction entry, never a mixed suffix or arbitrary edit.
+  async refreshAfterHead(ctx: Context) {
+    await this.recover(ctx);
+    const c = this.conversation;
+    const latest = await c.commit(tx => tx.latestEntryId(c.id), ctx);
+    if (latest === undefined) return;
+    const { lease } = await this.state(ctx);
+    if (!lease) return this.initialize(ctx, latest);
+    if (lease.baseEntry !== latest) await this.advanceChecked(ctx, latest, (_base, rows) => {
+      const r = rows[0];
+      return rows.length === 1 && !!r && (
+        (r.kind === 'pi.reset' && r.head === r.id) ||
+        (r.kind === 'pi.compaction' && r.head !== undefined && r.head < r.id &&
+          !!r.data && typeof r.data === 'object' && !Array.isArray(r.data) && r.data.reason === 'manual')
+      );
+    }, undefined, true);
+  }
+  private advanceChecked(ctx: Context, cutoff: EntryId, allowed: (base: EntryId, rows: readonly EntryRecord[]) => boolean, meter?: EntryId, allowHead = false, allowEdits?: (row: EntryRecord) => boolean) {
     return this.serial(async () => {
       await this.finish(ctx);
       const c = this.conversation, { lease } = await this.state(ctx);
@@ -187,12 +225,12 @@ export class NativeEditWriter {
         const state = await tx.doc(State, c.id);
         if (canonical(state.lease) !== canonical(lease) || state.pending || (await tx.latestEntryId(c.id)) !== cutoff)
           throw new Error('Native head changed before export refresh');
-        // At most a user input and the prepared system baseline, or one terminal answer.
+        // Base plus at most three newer rows: input and two system patches.
         const page = await tx.scanEntries({ conversationId: c.id, minEntryId: lease.baseEntry, order: 'ascending' }, 4);
         const rows = page.items.slice(1);
         if (page.next !== undefined || page.items[0]?.id !== lease.baseEntry || rows.at(-1)?.id !== cutoff ||
-            rows.some(r => r.conversationId !== c.id || r.head !== undefined ||
-              (r.edits !== undefined && !(r.id === meter && r.kind === 'pi-freehand.native-meter'))) ||
+            rows.some(r => r.conversationId !== c.id || (!allowHead && r.head !== undefined) ||
+              (r.edits !== undefined && !allowEdits?.(r) && !(r.id === meter && r.kind === 'pi-freehand.native-meter'))) ||
             !allowed(lease.baseEntry, rows)) throw new Error('Unexpected history before branch refresh');
         state.lease = next; state.pending = { replaceable: [expected] };
       }, ctx);
@@ -227,7 +265,12 @@ export class NativeEditWriter {
     const { lease } = await this.state(ctx);
     if (!lease) return;
     const latest = await this.conversation.commit(tx => tx.latestEntryId(this.conversation.id), ctx);
-    if (lease.baseEntry !== latest) throw new Error('Branch file is not based on the current native head');
+    if (lease.baseEntry !== latest) {
+      // A previous process may have committed a native reset/summary just
+      // before refreshing the file. Never import old bytes at the new head.
+      await this.refreshAfterHead(ctx);
+      return;
+    }
     const bytes = await candidateBytes(this.path);
     if (byteHash(bytes) !== byteHash(canonical((await this.snapshot(lease, ctx)).file) + '\n')) {
       await this.apply(ctx, { operationId: key, suffix: [] });

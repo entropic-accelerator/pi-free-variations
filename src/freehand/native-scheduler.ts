@@ -148,13 +148,8 @@ export function createNativeScheduler(options: Options) {
             const sub = await options.harness().submission(admission.id, ctx);
             const status = await sub?.status(ctx);
             if (!status || status.conversationId !== conversationId || status.status !== 'placed') return deny('input not placed');
-            await w.advance(ctx, cp.cutoff, (base, rows) => {
-              if (base !== admission.base) return false;
-              const input = status.type === 'input';
-              if (input && (rows[0]?.id !== status.entry || rows[0].kind !== 'pi.user')) return false;
-              const setup = rows.slice(input ? 1 : 0);
-              return setup.length <= 1 && setup.every(e => e.kind === 'pi.system' && e.byTaskId === taskId);
-            });
+            await w.advancePrepared(ctx, cp.cutoff, admission.base,
+              status.type === 'input' ? status.entry : undefined, taskId);
           }
           await w.requireExport(ctx, cp.cutoff);
           const identity = await api.snapshot(ProviderDoc, conversationId, ctx);
