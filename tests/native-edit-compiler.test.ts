@@ -118,7 +118,26 @@ it('maps Pi-ordered parallel results to actual slots and never exports a synthet
   const call = fauxAssistantMessage(['x','y'].map(id => fauxToolCall('read', {}, {id})), {stopReason:'toolUse', timestamp:2});
   await seed(root, 'pi.assistant', call);
   const y = await seed(root, 'pi.tool-result', result('y'));
-  await expect(snapshot(root, y.id)).rejects.toThrow(/projection|synthesized/); // x is synthetic
+  const partial = await snapshot(root, y.id), raw = structuredClone(await rows(root));
+  const native = await messages(root), synthetic = native.at(-2)!;
+  expect(synthetic).toMatchObject({ role: 'toolResult', toolCallId: 'x', details:{reason:'missing_result'} });
+  expect(partial.file.items.slice(-2).map(i => i.message)).toEqual([call, result('y')]);
+  expect(partial.compile(partial.file)).toEqual([]);
+  const items = partial.file.items;
+  for (const forged of [
+    [...items.slice(0, -1), {ref:null, message:synthetic}, items.at(-1)!],
+    [...items.slice(0, -1), {...items.at(-1)!, message:synthetic}],
+    items.slice(0, -1), // a real result cannot become synthetic by deleting it alone
+  ]) expect(() => partial.compile({...partial.file, items:forged})).toThrow();
+  expect(await rows(root)).toEqual(raw);
+  // Edit a real result on a partial-round fork; no synthesized output is stored.
+  const fork = await root.fork(y.id, {ownership:{kind:'ownerless'}},ctx);
+  const onFork = await snapshot(fork,y.id), revised = {...result('y'),content:[{type:'text' as const,text:'partial update'}]};
+  const editsOnFork = onFork.compile({...onFork.file, items:[...onFork.file.items.slice(0,-1),{...onFork.file.items.at(-1)!,message:revised}]});
+  expect(editsOnFork).toEqual([{target:y.id,action:'replace',messages:[revised]}]);
+  await apply(fork,editsOnFork);
+  expect(await messages(fork)).toEqual([...native.slice(0,-1),revised]);
+  expect(await messages(root)).toEqual(native);
   const x = await seed(root, 'pi.tool-result', result('x'));
   const base = await snapshot(root, x.id);
   const original = await messages(root);

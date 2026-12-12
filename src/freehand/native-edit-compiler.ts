@@ -1,6 +1,6 @@
 /** Isolated v2 editing API. No storage writes, request hooks or profile registration. */
 import type { ContextEdit, ContextView, ConversationId, EntryId } from '@earendil-works/pi-durable';
-import type { Api, Message, Model } from '@earendil-works/pi-ai';
+import type { Api, Message, Model, ToolCall } from '@earendil-works/pi-ai';
 import { EditValidationError, validateHistoryMessage, validatePairs, type HistoryMessage } from './context-format.js';
 import { normalizeNewImages } from './images.js';
 import { canonical, fingerprint, jsonCopy } from './json.js';
@@ -73,17 +73,54 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
   // moves a parallel result into call order. Never match by text, or accept a synthetic
   // result just because its bytes are equal to the bytes of a real contribution.
   const visible = system ? view.messages.slice(1) : view.messages;
-  if ((system && view.messages[0] !== system) || visible.length !== orderedSlots.length) {
-    fail('native projection is not a one-to-one view of editable slots');
-  }
+  if (system && view.messages[0] !== system) fail('unexpected native system ordering');
   const consumed = new Map<Message, number>();
-  const projected = visible.map(m => {
+  // A fork can end between the call and its result. Pi renders one missing-result
+  // message per absent call, but those messages are not entries. Keep them out of
+  // the editable file; only the trusted rendered view can supply them for validation.
+  const derived = new Map<string, Map<number, HistoryMessage>>();
+  const projected: Item[] = [];
+  let round: { ref: string; calls: ToolCall[]; start: number; timestamp: number } | undefined;
+  for (const [i, m] of visible.entries()) {
     const used = consumed.get(m) ?? 0, item = byMessage.get(m)?.[used];
-    if (!item) return fail('synthesized or unmatched native message has no source slot');
-    consumed.set(m, used + 1);
-    return item;
-  });
-  validateOrder(projected.map(x => x.message));
+    if (item) {
+      consumed.set(m, used + 1); projected.push(item);
+      if (m.role === 'assistant') round = { ref: item.ref!, calls: m.content.filter(p => p.type === 'toolCall'), start: i + 1, timestamp: m.timestamp };
+      else if (m.role !== 'toolResult') round = undefined;
+      continue;
+    }
+    const index = round ? i - round.start : -1;
+    const call = round?.calls[index];
+    if (!round || !call || m.role !== 'toolResult' || byMessage.has(m) || canonical(m) !== canonical({
+      role: 'toolResult', toolCallId: call.id, toolName: call.name, timestamp: round.timestamp,
+      isError: true, details: {reason:'missing_result'}, content:[{type:'text', text:'Tool result unavailable: history ends before this call completed.'}],
+    })) throw new EditValidationError('native edit: unmatched native message has no source slot');
+    const results = derived.get(round.ref) ?? new Map<number, HistoryMessage>();
+    results.set(index, jsonCopy(m)); derived.set(round.ref, results);
+  }
+  if (projected.length !== orderedSlots.length) fail('native projection dropped editable slots');
+  // Reconstruct only the absent results for a retained *source assistant*, never
+  // for an arbitrary candidate-supplied ID. All real results remain mandatory.
+  function validateProjected(items: Item[]) {
+    const messages: HistoryMessage[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!, m = item.message;
+      messages.push(m);
+      const missing = item.ref && derived.get(item.ref);
+      if (!missing || m.role !== 'assistant') continue;
+      for (const [j, call] of m.content.filter(p => p.type === 'toolCall').entries()) {
+        const synthetic = missing.get(j);
+        if (synthetic) messages.push(synthetic);
+        else {
+          const real = items[++i]?.message;
+          if (real?.role !== 'toolResult' || real.toolCallId !== call.id) return fail('keep the real results of a partial tool round in call order');
+          messages.push(real);
+        }
+      }
+    }
+    validateOrder(messages);
+  }
+  validateProjected(projected);
   const file: File = { ...header, items: jsonCopy(projected) };
 
   function validateCandidate(value: unknown, allowNewImages = false): Item[] {
@@ -117,7 +154,7 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
       }
       return { ref, message };
     });
-    validateOrder(requested.map(x => x.message));
+    validateProjected(requested);
     return requested;
   }
   function compileRequested(requested: Item[]): ContextEdit[] {
