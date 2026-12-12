@@ -321,12 +321,28 @@ it.each([false, true])(
         const systems = (await r.view(root)).filter((m) => m.role === 'system');
         expect(systems.length).toBeGreaterThan(1);
         expect(JSON.stringify(systems.at(-1))).toContain(changed);
-        if (r.preview)
-          expect(
-            JSON.parse(await readFile(file(r.dir, root), 'utf8')).items.filter(
-              (i) => i.message.role === 'system',
-            ),
-          ).toEqual([]);
+        if (r.preview) {
+          const path = file(r.dir, root),
+            bytes = await readFile(path),
+            envelope = JSON.parse(bytes);
+          expect(envelope.items.filter((i) => i.message.role === 'system')).toEqual([]);
+          // Keeping the host-owned updates out of the file does not permit importing a
+          // counterfeit instruction update as a new message.
+          envelope.items.push({ ref: null, message: systems.at(-1) });
+          await writeFile(path, JSON.stringify(envelope));
+          await expect(r.input(root, 'forged-system')).rejects.toThrow(/role|system|host-owned|user/i);
+          expect(requests.length).toBe(n + 1);
+          await writeFile(path, bytes);
+        }
+        // This edit uses a base that actually contains *both* positional system entries.
+        await r.edit(root, first, 'REVISED-SEED', 'EDIT-WITH-BOTH-SYSTEMS');
+        replies.push('after positional edit');
+        expect((await r.input(root, 'AFTER-POSITIONAL-EDIT')).status).toBe('done');
+        const sent = JSON.stringify(requests.at(-1).input);
+        expect(sent).toContain(changed);
+        expect(sent).toContain('EDIT-WITH-BOTH-SYSTEMS');
+        expect(sent).not.toContain('REVISED-SEED');
+        expect((await r.view(root)).filter((m) => m.role === 'system')).toEqual(systems);
       }
       const at = (await r.rows(root)).at(-1).id,
         after = await r.view(root, at);
@@ -345,7 +361,7 @@ it.each([false, true])(
         if (withSystem)
           expect(JSON.stringify(requests.at(-1).input).includes(changed)).toBe(id === fresh);
       }
-      expect(requests.length).toBe(n + 3);
+      expect(requests.length).toBe(n + (withSystem ? 4 : 3));
       expect(await r.view(root, at)).toEqual(after);
       expect((await r.rows(root)).filter((e) => e.kind === 'pi.compaction')).toHaveLength(0);
     });
