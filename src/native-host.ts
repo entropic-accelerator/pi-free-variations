@@ -5,20 +5,26 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { lock } from 'proper-lockfile';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as ctx, type Context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import {
+  AgentDoc,
   createRegistry,
   defineDoc,
   defineExtension,
   Harness,
   ROOT_CONVERSATION_ID,
   section,
+  type ConversationCreateOptions,
+  ConversationTranscript,
+  type ConversationTranscriptOptions,
+  type ConversationWindow,
   type ConversationId,
   type ConversationRecord,
   type Cursor,
   type EntryId,
+  type EntryQuery,
   type EntryRecord,
 } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
@@ -34,6 +40,8 @@ import { NativeAdmission } from './freehand/native-admission.js';
 const FORMAT = 'pi-freehand/native-host-v2';
 const DATABASE = 'native.sqlite';
 const MANIFEST = 'native-host.json';
+/** Programmatic creation options are trusted host code. The CLI accepts data-only agent overrides. */
+export type NativeForkOptions = Partial<ConversationCreateOptions>;
 export type NativeHostConfig = {
   workspace: string;
   model: string;
@@ -259,6 +267,23 @@ export class NativeHost {
     if (!this.commands) throw new Error('Read-only native host.');
     return this.commands;
   }
+  /** Same-process, commit-driven watch; an offline SQLite backup is not a live source. */
+  async watch(id: number, window?: ConversationWindow, context: Context = ctx) {
+    if (!this.commands) throw new Error('A snapshot reader cannot follow commits; use window() for a one-time read');
+    return (await this.conversation(id)).watch(context, window);
+  }
+  async window(id: number, window?: ConversationWindow) {
+    const w = await (await this.conversation(id)).watch(ctx, window);
+    try {
+      return w.value;
+    } finally {
+      await w.stop();
+    }
+  }
+  async transcriptRenderer(id: number, options?: ConversationTranscriptOptions) {
+    const c = await this.conversation(id);
+    return new ConversationTranscript((query, limit, context) => c.entries(query, limit, undefined, context), options);
+  }
   async inspect() {
     const conversations: ConversationRecord[] = [];
     let cursor: Cursor | undefined;
@@ -272,7 +297,13 @@ export class NativeHost {
   async context(id: number, at?: number) {
     const c = await this.conversation(id);
     const view = await c.context(ctx, at === undefined ? {} : { at: at as EntryId });
-    return { conversationId: c.id, messages: view.messages };
+    return { conversationId: c.id, ...view };
+  }
+  /** One native ordered page. Bounds are numeric ranges (not historical entry selectors). */
+  async entries(id: number, query: Omit<EntryQuery, 'conversationId'>, limit: number, cursor?: Cursor) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Expected a positive entry page limit.');
+    const c = await this.conversation(id);
+    return c.entries(query, limit, cursor, ctx);
   }
   async transcript(id: number, at?: number) {
     const c = await this.conversation(id);
@@ -289,8 +320,23 @@ export class NativeHost {
     } while (cursor !== undefined);
     return { conversationId: c.id, entries };
   }
-  async fork(id: number, at: number) {
-    return { conversationId: await this.admission().fork(ctx, id, at) };
+  async fork(id: number, at: number, options: NativeForkOptions = {}) {
+    const { ownership = { kind: 'ownerless' }, agent, init } = options;
+    const conversationId = await this.admission().fork(ctx, id, at, {
+      ownership,
+      ...(agent === undefined ? {} : { agent }),
+      // Pi applies the agent change after copying the historical state and *before* this
+      // initializer in its creation transaction. A failure rolls back the whole fork.
+      init: async (tx, child) => {
+        if (init) await init(tx, child);
+        const state = await tx.doc(AgentDoc, child);
+        if (state.model && (state.model.provider !== 'openai' || !this.models.getModel('openai', state.model.modelId)))
+          throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
+        if (state.compaction?.enabled || Object.values(state.compaction?.modelOverrides ?? {}).some((p) => p.enabled))
+          throw new Error('Native FreeHand does not enable automatic compaction.');
+      },
+    });
+    return { conversationId };
   }
   // Serialize intent within one writer process as well as between CLI processes
   // (session lease). Different branches still drive the session-wide scheduler.

@@ -132,3 +132,68 @@ it('reopens native sessions for CLI inspection, fork, bound input/continue and r
     await rm(temp, { recursive: true, force: true });
   }
 }, 120_000);
+
+it('reads one window from a separate writer mid-run and resumes after it commits, without driving it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cli-window-'));
+  const session = join(dir, 'session');
+  let held,
+    count = 0;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+      /* consume the provider request, but hold its reply */
+    }
+    count++;
+    held = res;
+  });
+  const command = async (...args) =>
+    JSON.parse(
+      (
+        await run(process.execPath, [cli, ...args, '--session', session], {
+          timeout: 15000,
+          env: {
+            PATH: process.env.PATH,
+            HOME: dir,
+            NO_PROXY: '127.0.0.1',
+            OPENAI_API_KEY: 'loopback-only',
+          },
+        })
+      ).stdout,
+    );
+  let writer;
+  try {
+    await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
+    const root = (
+      await command(
+        'init',
+        '--workspace',
+        dir,
+        '--model',
+        'openai/gpt-6-sol',
+        '--base-url',
+        `http://127.0.0.1:${server.address().port}/v1`,
+      )
+    ).conversationId;
+    const branch = ['--conversation', String(root)];
+    writer = command('input', ...branch, '--request-id', 'only-request', '--prompt', 'held input');
+    writer.catch(() => {}); // inspected below, including in cleanup on assertion failure
+    await expect.poll(() => !!held, { timeout: 5000 }).toBe(true);
+    const first = await command('window', ...branch, '--min', '1');
+    expect(first.entries).toHaveLength(1);
+    const cutoff = first.entries[0].id;
+    expect(await command('window', ...branch, '--from', String(cutoff + 1))).toMatchObject({
+      entries: [],
+      before: cutoff,
+    });
+    respond(held, count, 'answer after snapshot');
+    expect(await writer).toMatchObject({ status: 'done' });
+    const second = await command('window', ...branch, '--from', String(cutoff + 1));
+    expect(second.before).toBe(cutoff);
+    expect(JSON.stringify(second.entries)).toContain('answer after snapshot');
+    expect(count).toBe(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((ok) => server.close(ok));
+    await writer?.catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);

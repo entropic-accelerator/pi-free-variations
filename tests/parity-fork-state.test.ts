@@ -7,10 +7,12 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import {
   AgentDoc,
+  CompactionTask,
   Harness,
   ROOT_CONVERSATION_ID as root,
   createRegistry,
   defineDoc,
+  type ConversationCreateOptions,
   type ConversationId,
   type EntryId,
   type Tx,
@@ -73,7 +75,7 @@ it('compares forked historical document state on identical inputs, including an 
     for (const arm of ['stock', 'preview'] as const) {
       const dir = join(work, arm);
       await cp(seed, dir, { recursive: true });
-      const fork = async (parent: ConversationId, cut: EntryId) => {
+      const fork = async (parent: ConversationId, cut: EntryId, overrides: Partial<ConversationCreateOptions> = {}) => {
         if (arm === 'stock')
           return bare(
             dir,
@@ -81,14 +83,14 @@ it('compares forked historical document state on identical inputs, including an 
               (
                 await (await h.conversation(parent, ctx))!.fork(
                   cut,
-                  { ownership: { kind: 'ownerless' } },
+                  { ownership: { kind: 'ownerless' }, ...overrides },
                   ctx,
                 )
               ).id,
           );
         const h = await NativeHost.open(dir);
         try {
-          return (await h.fork(parent, cut)).conversationId;
+          return (await h.fork(parent, cut, overrides)).conversationId;
         } finally {
           await h.close();
         }
@@ -109,40 +111,53 @@ it('compares forked historical document state on identical inputs, including an 
       const grand = await fork(child, at); // entry belongs to root; immediate parent is child
       results.push({ first, grand: await state(grand), parent: await state(root) });
 
-      // Public stock creation-time options are not offered by the preview command, not an inheritance failure.
-      if (arm === 'stock') {
-        const alt = await bare(
-          dir,
-          async (h) =>
-            (
-              await (await h.conversation(root, ctx))!.fork(
-                at,
-                {
-                  ownership: { kind: 'ownerless' },
-                  agent: { instructions: 'override' },
-                  init: async (tx, id) => {
-                    (await tx.doc(local, id)).tag = 'init';
-                  },
-                },
-                ctx,
-              )
-            ).id,
-        );
-        expect(await state(alt)).toMatchObject({ instructions: 'override', local: 'init' });
-      } else {
-        await expect(
-          runNativeCli([
-            'fork',
-            '--conversation',
-            String(root),
-            '--at',
-            String(at),
-            '--session',
-            dir,
-            '--instructions',
-            'override',
-          ]),
-        ).rejects.toThrow(/Unknown option/);
+      // The initializer must see the already-overridden agent. A failure after staging a
+      // document write must leave neither the write nor a partially configured child.
+      const agent = { instructions: 'override', maxTurns: 4 };
+      const alt = await fork(root, at, {
+        agent,
+        init: async (tx, id) => {
+          expect((await tx.doc(AgentDoc, id)).instructions).toBe('override');
+          expect((await tx.doc(past, id)).tag).toBe('at-cut');
+          (await tx.doc(local, id)).tag = 'init';
+        },
+      });
+      expect(await state(alt)).toEqual({
+        historical: 'at-cut', current: 'late-parent', local: 'init', instructions: 'override',
+      });
+      const inspect = () => runNativeCli(['inspect', '--session', dir]);
+      const previous = await inspect();
+      await expect(fork(root, at, {
+        agent,
+        init: async (tx, id) => {
+          (await tx.doc(local, id)).tag = 'must-roll-back';
+          throw new Error('refused initialization');
+        },
+      })).rejects.toThrow('refused initialization');
+      expect(await inspect()).toEqual(previous);
+      expect(await state(root)).toEqual(results.at(-1)!.parent);
+
+      // Manufacture a pending native owner without starting the scheduler. This is
+      // task ownership, not inheritance of a parent's task queue by the child.
+      const owner = await bare(dir, async h => (await h.conversation(root, ctx))!.commit(
+        tx => tx.createTask(CompactionTask, { reason: 'manual' }, { ownership: { kind: 'conversation' } }), ctx,
+      ));
+      const owned = await fork(root, at, {ownership: {kind: 'task', taskId: owner}});
+      const afterOwned = await inspect();
+      if (!afterOwned || !('conversations' in afterOwned)) throw new Error('Expected native conversations');
+      expect(afterOwned.conversations.find(c => c.id === owned)?.owner).toEqual({conversationId: root, taskId: owner});
+
+      if (arm === 'preview') {
+        const args = ['fork', '--conversation', String(root), '--at', String(at), '--session', dir];
+        await expect(runNativeCli([...args, '--init', 'never evaluated'])).rejects.toThrow(/Unknown option/);
+        await expect(runNativeCli([...args, '--model', 'openai/nonexistent'])).rejects.toThrow(/Unknown OpenAI model/);
+        await expect(fork(root, at, { agent: { compaction: { enabled: true } } })).rejects.toThrow(/automatic compaction/);
+        expect(await inspect()).toEqual(afterOwned);
+        const cliChild = await runNativeCli([...args, '--instructions', 'CLI override', '--model', 'openai/gpt-6-luna', '--max-turns', '3']);
+        if (!cliChild || !('conversationId' in cliChild)) throw new Error('Expected fork ID');
+        expect(await bare(dir, (h) => h.snapshot(AgentDoc, cliChild.conversationId, ctx))).toMatchObject({
+          instructions: 'CLI override', model: { provider: 'openai', modelId: 'gpt-6-luna' }, maxTurns: 3,
+        });
       }
     }
     expect(results[0]).toEqual({

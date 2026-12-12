@@ -2,7 +2,7 @@
 /** Staged CLI for native sessions. Separate entry point until the backend is ready. */
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { ROOT_CONVERSATION_ID, type Cursor, type EntryId } from '@earendil-works/pi-durable';
 import { NativeHost } from './native-host.js';
 
 const commands = {
@@ -10,22 +10,26 @@ const commands = {
   reset: ['conversation', 'handoff'],
   configure: ['conversation', 'instructions', 'model'],
   compact: ['conversation', 'instructions'],
+  window: ['conversation', 'min', 'max', 'from'],
   inspect: [],
+  entries: ['conversation', 'limit', 'min-entry', 'max-entry', 'order', 'cursor'],
   transcript: ['conversation', 'at'],
   context: ['conversation', 'at'],
-  fork: ['conversation', 'at'],
+  fork: ['conversation', 'at', 'instructions', 'model', 'max-turns'],
   input: ['conversation', 'request-id', 'prompt'],
   continue: ['conversation', 'request-id'],
   resume: ['conversation', 'request-id'],
 } as const;
-const usage = `Native FreeHand (loopback integration only)\nEach command requires --session DIR.\n${Object.entries(
-  commands,
-)
-  .map(
-    ([c, opts]) =>
-      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
-  )
-  .join('\n')}`;
+const optional: Record<string, readonly string[]> = {
+  init: ['keep-recent-tokens'], reset: ['handoff'], configure: ['model', 'instructions'], compact: ['instructions'],
+  fork: ['model', 'instructions', 'max-turns'], entries: ['min-entry', 'max-entry', 'order', 'cursor'],
+  context: ['at'], transcript: ['at'], window: ['min','max','from'],
+};
+const usage = [
+  'Native FreeHand (loopback integration only)', 'Each command requires --session DIR.',
+  ...Object.entries(commands).map(([command, opts]) => `  ${command} ${opts.map((flag) =>
+    optional[command]?.includes(flag) ? `[--${flag} VALUE]` : `--${flag} VALUE`).join(' ')}`),
+].join('\n');
 export async function runNativeCli(args: string[]) {
   const [command, ...rest] = args;
   if (!command || !Object.hasOwn(commands, command)) throw new Error(usage);
@@ -61,12 +65,36 @@ export async function runNativeCli(args: string[]) {
     }
   }
   const h = await NativeHost.open(dir, {
-    readOnly: ['inspect', 'context', 'transcript'].includes(command),
+    readOnly: ['inspect', 'context', 'transcript', 'entries', 'window'].includes(command),
   });
   try {
     switch (command) {
+      case 'window':
+        return await h.window(id('conversation'), {
+          ...(values.from === undefined ? {} : { from: id('from') as EntryId }),
+          ...(values.min === undefined ? {} : { min: id('min') }),
+          ...(values.max === undefined ? {} : { max: id('max') }),
+        });
       case 'inspect':
         return await h.inspect();
+      case 'entries': {
+        const order = values.order;
+        if (order !== undefined && order !== 'ascending' && order !== 'descending')
+          throw new Error('Expected --order ascending or descending.');
+        let cursor: Cursor | undefined;
+        if (values.cursor !== undefined) {
+          const parsed = JSON.parse(arg('cursor'));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+            throw new Error('Expected a JSON cursor object returned as next.');
+          // The opaque continuation belongs to the native scan; do not reinterpret its keys.
+          cursor = parsed;
+        }
+        return await h.entries(id('conversation'), {
+          ...(order !== undefined ? { order } : {}),
+          ...(values['min-entry'] !== undefined ? { minEntryId: id('min-entry') as EntryId } : {}),
+          ...(values['max-entry'] !== undefined ? { maxEntryId: id('max-entry') as EntryId } : {}),
+        }, id('limit'), cursor);
+      }
       case 'transcript':
         return await h.transcript(id('conversation'), values.at === undefined ? undefined : id('at'));
       case 'context':
@@ -80,8 +108,18 @@ export async function runNativeCli(args: string[]) {
         });
       case 'reset':
         return await h.reset(id('conversation'), values.handoff);
-      case 'fork':
-        return await h.fork(id('conversation'), id('at'));
+      case 'fork': {
+        const providerModel = values.model === undefined ? undefined : arg('model');
+        if (providerModel !== undefined && !/^openai\/[^/]+$/.test(providerModel))
+          throw new Error('Expected --model openai/<catalog-id>.');
+        return await h.fork(id('conversation'), id('at'), {
+          agent: {
+            ...(values.instructions === undefined ? {} : { instructions: values.instructions }),
+            ...(providerModel === undefined ? {} : { model: { provider: 'openai', modelId: providerModel.slice(7) } }),
+            ...(values['max-turns'] === undefined ? {} : { maxTurns: id('max-turns') }),
+          },
+        });
+      }
       case 'input':
         return await h.input(id('conversation'), arg('request-id'), arg('prompt'));
       case 'continue':

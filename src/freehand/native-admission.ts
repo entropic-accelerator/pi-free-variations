@@ -2,7 +2,7 @@
 import { recordNativeMeter } from './native-meter.js';
 import type { Models } from '@earendil-works/pi-ai/models';
 import type { Context } from '@earendil-works/chord/context';
-import { defineDoc, defineDocFamily, LiveDoc, type Conversation, type ConversationId,
+import { defineDoc, defineDocFamily, LiveDoc, type Conversation, type ConversationCreateOptions, type ConversationId,
   type EntryId, type Harness, type SubmissionId } from '@earendil-works/pi-durable';
 import { NativeEditWriter } from './native-edit-writer.js';
 import { verifyRounds } from './native-boundary-receipts.js';
@@ -30,12 +30,12 @@ export class NativeAdmission {
     if (!c) throw new Error(`Unknown native conversation ${id}`);
     return c;
   }
-  async fork(ctx: Context, cid: number, at: number) {
+  async fork(ctx: Context, cid: number, at: number, options: ConversationCreateOptions = {ownership: {kind: 'ownerless'}}) {
     const c = await this.conversation(ctx, cid);
     if (!Number.isSafeInteger(at) || at < 1) throw new Error('Expected a positive native entry ID');
     // Native visibility and as-of owner selection are authoritative. Do not copy an
     // active parent file or initialize the scheduler: child export is lazy on first request.
-    return (await c.fork(at as EntryId, { ownership: { kind: 'ownerless' } }, ctx)).id;
+    return (await c.fork(at as EntryId, options, ctx)).id;
   }
   private async wait(ctx: Context, c: Conversation, id: SubmissionId) {
     let sub = await this.h.submission(id, ctx);
