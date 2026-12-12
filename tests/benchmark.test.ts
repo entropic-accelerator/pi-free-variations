@@ -111,9 +111,9 @@ describe('paired experiment planning and budgets', () => {
   it('keeps preview credential-free and requires explicit paid options', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     expect(await benchmarkMain([])).toBe(0);
-    await expect(benchmarkMain(['--live', '--provider', 'openai', '--model', 'gpt-6.2-astra'])).rejects.toThrow(/explicit --max-cost-usd/);
+    await expect(benchmarkMain(['--live', '--provider', 'openai', '--model', 'gpt-6.3-astra'])).rejects.toThrow(/explicit --max-cost-usd/);
     vi.stubEnv('OPENAI_API_KEY', '');
-    await expect(benchmarkMain(['--live', '--provider', 'openai', '--model', 'gpt-6.2-astra', '--max-cost-usd', '2'])).rejects.toThrow(/No paid requests/);
+    await expect(benchmarkMain(['--live', '--provider', 'openai', '--model', 'gpt-6.3-astra', '--max-cost-usd', '2'])).rejects.toThrow(/No paid requests/);
   });
 });
 

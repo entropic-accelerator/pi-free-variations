@@ -105,7 +105,7 @@ Run three deterministically graded JavaScript repairs with matched inputs under
 npm run benchmark -- --list
 npm run benchmark
 # From a terminal where OPENAI_API_KEY is already set:
-npm run benchmark -- --live --provider openai --model gpt-6.2-astra --max-cost-usd 2
+npm run benchmark -- --live --provider openai --model gpt-6.3-astra --max-cost-usd 2
 ```
 
 This executes real tools and **paid requests**. Defaults: 8 model dispatches,
