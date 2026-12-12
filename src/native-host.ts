@@ -9,12 +9,14 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import {
+  AgentDoc,
   createRegistry,
   defineDoc,
   defineExtension,
   Harness,
   ROOT_CONVERSATION_ID,
   section,
+  type ConversationCreateOptions,
   type ConversationId,
   type ConversationRecord,
   type Cursor,
@@ -34,6 +36,8 @@ import { NativeAdmission } from './freehand/native-admission.js';
 const FORMAT = 'pi-freehand/native-host-v2';
 const DATABASE = 'native.sqlite';
 const MANIFEST = 'native-host.json';
+/** Programmatic creation options are trusted host code. The CLI accepts data-only agent overrides. */
+export type NativeForkOptions = Partial<ConversationCreateOptions>;
 export type NativeHostConfig = {
   workspace: string;
   model: string;
@@ -289,8 +293,23 @@ export class NativeHost {
     } while (cursor !== undefined);
     return { conversationId: c.id, entries };
   }
-  async fork(id: number, at: number) {
-    return { conversationId: await this.admission().fork(ctx, id, at) };
+  async fork(id: number, at: number, options: NativeForkOptions = {}) {
+    const { ownership = { kind: 'ownerless' }, agent, init } = options;
+    const conversationId = await this.admission().fork(ctx, id, at, {
+      ownership,
+      ...(agent === undefined ? {} : { agent }),
+      // Pi applies the agent change after copying the historical state and *before* this
+      // initializer in its creation transaction. A failure rolls back the whole fork.
+      init: async (tx, child) => {
+        if (init) await init(tx, child);
+        const state = await tx.doc(AgentDoc, child);
+        if (state.model && (state.model.provider !== 'openai' || !this.models.getModel('openai', state.model.modelId)))
+          throw new Error('Unknown OpenAI model; use openai/<catalog-id>.');
+        if (state.compaction?.enabled || Object.values(state.compaction?.modelOverrides ?? {}).some((p) => p.enabled))
+          throw new Error('Native FreeHand does not enable automatic compaction.');
+      },
+    });
+    return { conversationId };
   }
   // Serialize intent within one writer process as well as between CLI processes
   // (session lease). Different branches still drive the session-wide scheduler.
