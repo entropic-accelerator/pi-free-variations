@@ -2,7 +2,7 @@
 /** Staged CLI for native sessions. Separate entry point until the backend is ready. */
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { ROOT_CONVERSATION_ID, type EntryId } from '@earendil-works/pi-durable';
 import { NativeHost } from './native-host.js';
 
 const commands = {
@@ -10,6 +10,7 @@ const commands = {
   reset: ['conversation', 'handoff'],
   configure: ['conversation', 'instructions', 'model'],
   compact: ['conversation', 'instructions'],
+  window: ['conversation', 'min', 'max', 'from'],
   inspect: [],
   transcript: ['conversation', 'at'],
   context: ['conversation', 'at'],
@@ -23,7 +24,7 @@ const usage = `Native FreeHand (loopback integration only)\nEach command require
 )
   .map(
     ([c, opts]) =>
-      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
+      `  ${c} ${opts.map((o) => ((['context', 'transcript'].includes(c) && o === 'at') || ['instructions', 'handoff', 'keep-recent-tokens', 'from', 'min', 'max'].includes(o) || (c === 'configure' && o === 'model') ? `[--${o} VALUE]` : `--${o} VALUE`)).join(' ')}`,
   )
   .join('\n')}`;
 export async function runNativeCli(args: string[]) {
@@ -61,10 +62,16 @@ export async function runNativeCli(args: string[]) {
     }
   }
   const h = await NativeHost.open(dir, {
-    readOnly: ['inspect', 'context', 'transcript'].includes(command),
+    readOnly: ['inspect', 'context', 'transcript', 'window'].includes(command),
   });
   try {
     switch (command) {
+      case 'window':
+        return await h.window(id('conversation'), {
+          ...(values.from === undefined ? {} : { from: id('from') as EntryId }),
+          ...(values.min === undefined ? {} : { min: id('min') }),
+          ...(values.max === undefined ? {} : { max: id('max') }),
+        });
       case 'inspect':
         return await h.inspect();
       case 'transcript':

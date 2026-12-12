@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { lock } from 'proper-lockfile';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as ctx, type Context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import {
@@ -15,6 +15,9 @@ import {
   Harness,
   ROOT_CONVERSATION_ID,
   section,
+  ConversationTranscript,
+  type ConversationTranscriptOptions,
+  type ConversationWindow,
   type ConversationId,
   type ConversationRecord,
   type Cursor,
@@ -258,6 +261,23 @@ export class NativeHost {
   private admission() {
     if (!this.commands) throw new Error('Read-only native host.');
     return this.commands;
+  }
+  /** Same-process, commit-driven watch; an offline SQLite backup is not a live source. */
+  async watch(id: number, window?: ConversationWindow, context: Context = ctx) {
+    if (!this.commands) throw new Error('A snapshot reader cannot follow commits; use window() for a one-time read');
+    return (await this.conversation(id)).watch(context, window);
+  }
+  async window(id: number, window?: ConversationWindow) {
+    const w = await (await this.conversation(id)).watch(ctx, window);
+    try {
+      return w.value;
+    } finally {
+      await w.stop();
+    }
+  }
+  async transcriptRenderer(id: number, options?: ConversationTranscriptOptions) {
+    const c = await this.conversation(id);
+    return new ConversationTranscript((query, limit, context) => c.entries(query, limit, undefined, context), options);
   }
   async inspect() {
     const conversations: ConversationRecord[] = [];
