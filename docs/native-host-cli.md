@@ -28,6 +28,18 @@ native resume --conversation "$child" --request-id followup
 - **`fork`** creates a conversation at an immutable entry without submitting or generating. A result entry before its edit and the edit receipt itself are different fork points. Forks inherit history, not live tasks, pending submissions or an environment snapshot. A fresh branch file is created lazily on its first prepared request; a passive fork can be inspected immediately without materializing an editable file. Bash resolves `$FREEHAND_CONTEXT` to `sessions/<conversation-id>/context.json`; output logs live beside that file. The workspace and filesystem are shared, not sandboxed.
 - **`input`, `continue`, `resume`** explicitly address one conversation and request key. Use a new key for new work; retry the same input with the same key, or resume an existing submission by key. Native continue is not a replay; e.g. continuing a transcript ending in a final answer can return `nothing_to_answer`. Asking for progress drives the **session-wide** scheduler: selecting a conversation does not promise other already-pending work cannot progress. Writer commands use the exclusive session lease; do not edit branch files concurrently with their boundaries.
 
+### Change the current head or agent configuration
+
+```sh
+native reset --conversation "$child" --handoff 'Continue from this note.'
+native configure --conversation "$child" --instructions 'Check the failing test first.'
+native compact --conversation "$root" --instructions 'Retain decisions and unresolved tests.'
+```
+
+These controls require an idle conversation; resume an unfinished input before changing its history. They first reconcile eligible local file edits. `reset` starts a native head with optional user handoff; `configure` changes instructions and/or `--model openai/<catalog-id>` (still loopback). Pi emits any positional system change when preparing the next request. The file never exposes system messages as editable slots. A fork gets the configuration **as of its selected entry**, not whatever configuration the parent has today.
+
+`compact` explicitly asks Pi to select and summarize a prefix. A short history may have nothing to summarize. For a small scripted fixture, pass `--keep-recent-tokens 1` at initialization; this changes retention, **not** whether compaction starts. Automatic compaction is disabled. Reset and summary markers stay in the raw transcript; the new file can edit their effective user content without changing the marker. Old envelopes are not reusable. If a file conflict prevents publication, preserve the changed bytes for inspection rather than copying old refs into the new head. Unlike `input`, these controls do not have request IDs: inspect the current transcript before retrying after interruption.
+
 To reproduce the credential-free host/CLI checks, run `npx vitest run tests/native-cli-loopback.test.mjs tests/native-host-resume.test.ts tests/native-admission.test.ts tests/native-host-format.test.ts`. The CLI test supplies its own scripted HTTP server, so no separate endpoint is needed. It exercises six local requests, including an edit by real Bash, a child-only edit, and a continue from a tool result. A separate test closes a host with an HTTP request in flight, forks without generating, and resumes the original admission without duplicating the user entry. An interrupted model request may be sent again; this is not exactly-once delivery to a remote service.
 
 ## Images, usage and recovery

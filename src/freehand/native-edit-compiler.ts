@@ -45,18 +45,31 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
   const entries: Entry[] = [], refs = new Map<string, Slot>();
   const orderedSlots: Item[] = [];
   const byMessage = new Map<Message, Item[]>();
-  let zone = 0, system: Message | undefined;
+  let zone = 0;
+  const systems: Message[] = [];
   for (const [i, e] of view.entries.entries()) {
     const messages = view.contributions[i]!;
-    if (e.head !== undefined || e.kind === 'pi.system') {
-      if (messages.length && (system || e.kind !== 'pi.system' || messages.length !== 1 || messages[0]?.role !== 'system')) {
-        fail('unsupported positional system or head contribution');
-      }
-      if (messages.length) system = messages[0];
-      zone++; continue;
+    if (e.kind === 'pi.system') {
+      // The baseline may lead the rendered view; later section/tool changes are
+      // positional. None of these messages or their declarations get file refs.
+      if (messages.length > 1 || messages.some(m => m.role !== 'system')) fail('unsupported system contribution');
+      systems.push(...messages); zone++; continue;
     }
-    if (!messages.length) continue;
-    if (!editable.has(e.kind)) fail('unrecognized model-bearing entry; cannot issue editable references');
+    const head = e.head !== undefined;
+    if (head) {
+      // Pi presents the active head first (including compaction markers whose
+      // own ID is newer than the retained suffix). Only its user handoff or
+      // summary is editable, not the marker, selector or entry metadata.
+      if (e.id !== view.head?.id || (e.kind !== 'pi.reset' && e.kind !== 'pi.compaction')) {
+        if (messages.length) fail('unsupported model-bearing head');
+        zone++; continue;
+      }
+      if (messages.some(m => m.role !== 'user')) fail('unsupported reset or compaction contribution');
+      zone++;
+    } else {
+      if (!messages.length) continue;
+      if (!editable.has(e.kind)) fail('unrecognized model-bearing entry; cannot issue editable references');
+    }
     const entry = entries.length, slots: Item[] = [];
     for (const [slot, m] of messages.entries()) {
       if (m.role === 'system') throw new EditValidationError('native edit: system content is host-owned');
@@ -68,12 +81,18 @@ export function exportNativeContext(view: ContextView, binding: Binding) {
       if (sameObject) sameObject.push(item); else byMessage.set(m, [item]);
     }
     entries.push({ id: e.id, zone, slots });
+    if (head) zone++;
   }
   // Pi 1.7.0 preserves the originating object in ContextView.messages even when it
   // moves a parallel result into call order. Never match by text, or accept a synthetic
   // result just because its bytes are equal to the bytes of a real contribution.
-  const visible = system ? view.messages.slice(1) : view.messages;
-  if (system && view.messages[0] !== system) fail('unexpected native system ordering');
+  let systemIndex = 0;
+  const visible = view.messages.filter(m => {
+    if (m.role !== 'system') return true;
+    if (systems[systemIndex++] !== m) fail('unexpected native system ordering');
+    return false;
+  });
+  if (systemIndex !== systems.length) fail('missing native system contribution');
   const consumed = new Map<Message, number>();
   // A fork can end between the call and its result. Pi renders one missing-result
   // message per absent call, but those messages are not entries. Keep them out of

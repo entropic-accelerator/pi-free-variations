@@ -67,6 +67,35 @@ export class NativeAdmission {
     }
     return { ...result, submissionId: result.id };
   }
+  private async verifyPrevious(ctx: Context, c: Conversation) {
+    const head = await this.h.snapshot(NativeAdmissionHead, c.id, ctx);
+    // A new admission must not turn a failed tool boundary into an approved
+    // one by starting a new run with a new first entry and zero turns. On an
+    // explicitly forked branch the parent run is not a child submission.
+    const failed = (await this.h.snapshot(LiveDoc, c.id, ctx))?.runFailure;
+    if (head?.id && failed?.inputs.includes(head.id)) {
+      const first = head.base !== null ? (head.base + 1) as EntryId : failed.first;
+      const cutoff = await c.commit(tx => tx.latestEntryId(c.id), ctx);
+      if (first !== undefined && cutoff !== undefined && first <= cutoff) {
+        await verifyRounds({ conversationId: c.id, entries: c.entries.bind(c), snapshot: this.h.snapshot.bind(this.h) },
+          ctx, first, cutoff, undefined);
+      }
+    }
+  }
+  /** User-initiated changes run at an idle branch boundary under the session
+   * writer lock. Do not turn a missing round receipt into an approved summary.
+   * Resolve an unfinished submission explicitly with resume, never here. */
+  async beforeControl(ctx: Context, cid: number, operationId: string) {
+    const c = await this.conversation(ctx, cid);
+    const live = await this.h.snapshot(LiveDoc, c.id, ctx);
+    const head = await this.h.snapshot(NativeAdmissionHead, c.id, ctx);
+    if (live?.run || live?.compactions?.length || (head?.id && !head.finished))
+      throw new Error('Conversation is busy; resume existing work before changing history');
+    await this.verifyPrevious(ctx, c);
+    const writer = new NativeEditWriter(this.sessionDir, c, undefined, this.models);
+    await writer.reconcileIdle(ctx, operationId);
+    return { c, writer };
+  }
   async submit(ctx: Context, cid: number, key: string, action: Action) {
     validateKey(key);
     if (action.kind === 'input' && !action.text.trim()) throw new Error('Expected nonempty input');
@@ -81,18 +110,7 @@ export class NativeAdmission {
       if ((await this.h.snapshot(LiveDoc, c.id, ctx))?.run) throw new Error('Conversation is busy; resume the existing request');
       await this.wait(ctx, c, head.id);
     }
-    // A new admission must not turn a failed tool boundary into an approved
-    // one by starting a new run with a new first entry and zero turns. On an
-    // explicitly forked branch the parent run is not a child submission.
-    const failed = (await this.h.snapshot(LiveDoc, c.id, ctx))?.runFailure;
-    if (head?.id && failed?.inputs.includes(head.id)) {
-      const first = head.base !== null ? (head.base + 1) as EntryId : failed.first;
-      const cutoff = await c.commit(tx => tx.latestEntryId(c.id), ctx);
-      if (first !== undefined && cutoff !== undefined && first <= cutoff) {
-        await verifyRounds({ conversationId: c.id, entries: c.entries.bind(c), snapshot: this.h.snapshot.bind(this.h) },
-          ctx, first, cutoff, undefined);
-      }
-    }
+    await this.verifyPrevious(ctx, c);
     const w = new NativeEditWriter(this.sessionDir, c, undefined, this.models);
     // Idempotent pre-admission commit. Pi forbids admit after appendEntry in one tx.
     await w.reconcileIdle(ctx, `idle:${member}:${hash}`);

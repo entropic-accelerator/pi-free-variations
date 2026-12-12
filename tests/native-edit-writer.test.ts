@@ -157,3 +157,23 @@ it('recovers a parent intent without inheriting it or replacing the child file',
   expect((await c.context(ctx)).messages.at(-1)).toEqual(user('edited'));
   expect((await child.context(ctx)).messages.at(-1)).toEqual(user('child-only'));
 });
+
+it('recovers a sole committed reset on the next idle admission, but preserves dirty old bytes', async () => {
+  const { c, w, original } = await fixture();
+  await w.apply(ctx, { operationId: 'edit-before-reset', suffix: [] });
+  const clean = await readFile(w.path);
+  await c.reset('handoff', ctx); // simulate process exit after native placement, before publication
+  const stale = JSON.parse(clean.toString());
+  stale.items[0].message.content = 'late edit of discarded history';
+  const dirty = JSON.stringify(stale);
+  await writeFile(w.path, dirty);
+  const accepted = await rows(c);
+  await expect(w.reconcileIdle(ctx, 'next')).rejects.toThrow();
+  expect(await rows(c)).toEqual(accepted);
+  expect(await readFile(w.path, 'utf8')).toBe(dirty);
+  await writeFile(w.path, clean);
+  await w.reconcileIdle(ctx, 'next');
+  expect(await get(w)).toMatchObject({ baseEntry: accepted.at(-1)!.id, items: [{ message: { role: 'user' } }] });
+  expect((await c.context(ctx, { at: original.id })).messages.at(-1)).toEqual(user('source'));
+  expect(await rows(c)).toEqual(accepted);
+});
