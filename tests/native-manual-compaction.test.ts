@@ -2,7 +2,8 @@ import { afterEach, expect, it } from 'vitest';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, type Models } from '@earendil-works/pi-ai/models';
 import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
-import { MemoryStorage, Harness, createRegistry } from '@earendil-works/pi-durable';
+import { Harness, createRegistry } from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { createRequestGuard } from '../src/freehand/request-guard.js';
 import { createManualCompaction } from '../src/freehand/native-compaction.js';
 
@@ -44,7 +45,7 @@ async function fixture(tamper?: 'session' | 'prompt' | 'signal' | 'opts') {
     },
   });
   h = await Harness.open(
-    new MemoryStorage(),
+    await openNodeSqliteStorage(':memory:'),
     { registry, models: wrapped, settings: { compaction: { enabled: false }, retry: { enabled: false } } },
     ctx,
   );
