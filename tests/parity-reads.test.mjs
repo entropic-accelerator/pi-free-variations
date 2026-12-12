@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT as ctx, withCancel } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { ConversationTranscript, createRegistry, Harness, ROOT_CONVERSATION_ID as root } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -155,38 +155,115 @@ it('returns the native selected head and aligned raw/effective contributions thr
   expect(await readFile(join(preview,'native.sqlite'))).toEqual(originalDB);
 });
 
-it('stock fork watch rolls a bounded window and fills reconnect gaps; preview snapshot is not a watch',async()=>{
-  const so=await fork(oracle,root,ids.edit), sc=await oracle.conversation(so,ctx);
-  const po=await hostDo(false,async h=>(await h.fork(root,ids.edit)).conversationId);
-  const t=new ConversationTranscript((q,n,context)=>sc.entries(q,n,undefined,context),{pageSize:8});
-  const watch=await sc.watch(ctx,{min:2,max:3});
-  const prefix=await pageAll(sc,{order:'ascending'});
-  expect(watch.value.entries).toEqual(prefix.slice(-2));expect(watch.value.before).toBe(prefix.at(-3).id);
-  t.merge(watch.value);
-  let resolve;
-  const delivered=new Promise(r=>{resolve=r;});
-  watch.start(async frame=>{if(frame.kind==='value' && frame.value.entries.at(-1)?.model?.[0]?.content==='live2')resolve(frame.value);});
-  let live;
-  try{
-    await append(oracle,so,['live1','live2']);live=await delivered;
-    expect(live.entries.map(x=>x.model[0].content)).toEqual(['live1','live2']);expect(live.before).toBe(ids.edit);
-    t.merge(live);
-  }finally{await watch.stop();}
-  const extra=['gap1','gap2','gap3','gap4','gap5'];await append(oracle,so,extra);
-  const resumed=await sc.watch(ctx,{...t.resume,min:2,max:3});
-  try{
-    expect(resumed.value.entries.map(x=>x.model[0].content)).toEqual(['gap4','gap5']);
-    let view=t.merge(resumed.value);const gap=view.items.find(x=>x.kind==='gap');expect(gap).toBeDefined();
-    view=await t.fillGap(gap,ctx);
-    while(view.items[0]?.kind==='earlier')view=await t.loadEarlier(ctx);
-    expect(view.items.map(x=>x.entry)).toEqual(await pageAll(sc,{order:'ascending'}));
-  }finally{await resumed.stop();}
-  const setup=await raw(join(preview,'native.sqlite'));
-  try{await append(setup,po,['live1','live2']);await append(setup,po,extra);}finally{await setup.close(ctx);}
-  // Compare the complete public host snapshot; this cannot deliver updates/gaps to a live consumer.
-  const rows=await hostDo(true,async h=>(await h.transcript(po)).entries);
-  expect(rows.slice(0,prefix.length)).toEqual(prefix);
-  expect(rows.slice(prefix.length).map(x=>x.model)).toEqual(['live1','live2',...extra].map(x=>[user(x)]));
-  await expect(runNativeCli(['watch','--session',preview,'--conversation',String(po)])).rejects.toThrow(/Native FreeHand/);
-  expect('watch' in NativeHost.prototype).toBe(false);
+it('compares fork watch windows, mounted docs, reconnect gap and paged backfill', async () => {
+  const so = await fork(oracle, root, ids.edit),
+    sc = await oracle.conversation(so, ctx);
+  const po = await hostDo(false, async (h) => (await h.fork(root, ids.edit)).conversationId);
+  const prefix = await pageAll(sc, { order: 'ascending' });
+  const host = await NativeHost.open(preview);
+  try {
+    const shape = [];
+    for (const stock of [true, false]) {
+      const window = (w) => (stock ? sc.watch(ctx, w) : host.watch(po, w));
+      const reset = async (x) =>
+        stock ? (await sc.reset(x, ctx), await sc.waitForIdle(ctx)) : host.reset(po, x);
+      const configure = (x) =>
+        stock ? sc.configure({ instructions: x }, ctx) : host.configure(po, { instructions: x });
+      const t = stock
+        ? new ConversationTranscript((q, n, k) => sc.entries(q, n, undefined, k), { pageSize: 2 })
+        : await host.transcriptRenderer(po, { pageSize: 2 });
+      const watch = await window({ min: 2, max: 3 });
+      try {
+        expect(watch.value.entries).toEqual(prefix.slice(-2));
+        expect(watch.value.before).toBe(prefix.at(-3).id);
+        t.merge(watch.value);
+        const frames = [];
+        watch.start(async (frame) => {
+          if (frame.kind === 'value') frames.push(frame.value);
+        });
+        await configure('watch instructions');
+        await expect
+          .poll(() => frames.some((f) => JSON.stringify(f.docs).includes('watch instructions')))
+          .toBe(true);
+        await reset('live1');
+        await reset('live2');
+        await expect.poll(() => frames.at(-1)?.entries.at(-1)?.model?.[0].content).toBe('live2');
+        const live = frames.at(-1);
+        expect(live.entries.map((x) => x.model[0].content)).toEqual(['live1', 'live2']);
+        expect(live.before).toBe(ids.edit);
+        t.merge(live);
+        shape.push(Object.keys(live.docs).sort());
+      } finally {
+        await watch.stop();
+      }
+      for (const x of ['gap1', 'gap2', 'gap3', 'gap4', 'gap5']) await reset(x);
+      const resumed = await window({ ...t.resume, min: 2, max: 3 });
+      try {
+        expect(resumed.value.entries.map((x) => x.model[0].content)).toEqual(['gap4', 'gap5']);
+        let view = t.merge(resumed.value);
+        expect(view.items.some((x) => x.kind === 'gap')).toBe(true);
+        while (view.items.some((x) => x.kind === 'gap'))
+          view = await t.fillGap(
+            view.items.find((x) => x.kind === 'gap'),
+            ctx,
+          );
+        while (view.items[0]?.kind === 'earlier') view = await t.loadEarlier(ctx);
+        const rows = view.items.map((x) => x.entry);
+        expect(rows.slice(0, prefix.length)).toEqual(prefix);
+        expect(rows.slice(prefix.length).map((x) => x.model[0].content)).toEqual([
+          'live1',
+          'live2',
+          'gap1',
+          'gap2',
+          'gap3',
+          'gap4',
+          'gap5',
+        ]);
+        expect(rows.some((x) => x.id === ids.later)).toBe(false);
+      } finally {
+        await resumed.stop();
+      }
+    }
+    expect(shape[1]).toEqual(shape[0]);
+  } finally {
+    await host.close();
+  }
+  const args = ['--session', preview, '--conversation', String(po)];
+  const files = [join(preview, 'native.sqlite'), join(preview, 'sessions', String(po), 'context.json')];
+  const bytes = () => Promise.all(files.map((path) => readFile(path)));
+  const before = await bytes();
+  const v = await runNativeCli(['window', ...args, '--min', '2', '--max', '3']);
+  expect(v.entries.map((x) => x.model[0].content)).toEqual(['gap4', 'gap5']);
+  // `from` includes the bound. Past the tail an empty window still carries a resume point.
+  const tail = v.entries.at(-1).id;
+  const end = await runNativeCli(['window', ...args, '--from', String(tail)]);
+  expect(end.entries).toEqual(v.entries.slice(-1));
+  expect(await runNativeCli(['window', ...args, '--from', String(tail + 1)])).toMatchObject({
+    entries: [],
+    before: tail,
+  });
+  await expect(runNativeCli(['window', ...args, '--min', '2', '--max', '1'])).rejects.toThrow();
+  await hostDo(true, (h) => expect(h.watch(po)).rejects.toThrow(/snapshot/));
+  expect(await bytes()).toEqual(before);
+});
+
+it('keeps a snapshot fixed while a writer advances and releases a live watch on abort', async () => {
+  const reader = await NativeHost.open(preview, { readOnly: true });
+  try {
+    const before = await reader.window(root, { min: 1 });
+    await hostDo(false, async (writer) => {
+      const { context, cancel } = withCancel(ctx);
+      const live = await writer.watch(root, { min: 1 }, context);
+      expect(live.value).toEqual(before);
+      cancel();
+      expect(await live.closed).toEqual({ kind: 'aborted' });
+      await writer.reset(root, 'after snapshot');
+    });
+    expect(await reader.window(root, { min: 1 })).toEqual(before);
+    await hostDo(true, async (fresh) =>
+      expect((await fresh.window(root, { min: 1 })).entries[0].model[0].content).toBe('after snapshot'),
+    );
+  } finally {
+    await reader.close();
+  }
 });

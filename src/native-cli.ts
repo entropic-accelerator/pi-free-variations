@@ -10,6 +10,7 @@ const commands = {
   reset: ['conversation', 'handoff'],
   configure: ['conversation', 'instructions', 'model'],
   compact: ['conversation', 'instructions'],
+  window: ['conversation', 'min', 'max', 'from'],
   inspect: [],
   entries: ['conversation', 'limit', 'min-entry', 'max-entry', 'order', 'cursor'],
   transcript: ['conversation', 'at'],
@@ -22,7 +23,7 @@ const commands = {
 const optional: Record<string, readonly string[]> = {
   init: ['keep-recent-tokens'], reset: ['handoff'], configure: ['model', 'instructions'], compact: ['instructions'],
   fork: ['model', 'instructions', 'max-turns'], entries: ['min-entry', 'max-entry', 'order', 'cursor'],
-  context: ['at'], transcript: ['at'],
+  context: ['at'], transcript: ['at'], window: ['min','max','from'],
 };
 const usage = [
   'Native FreeHand (loopback integration only)', 'Each command requires --session DIR.',
@@ -64,10 +65,16 @@ export async function runNativeCli(args: string[]) {
     }
   }
   const h = await NativeHost.open(dir, {
-    readOnly: ['inspect', 'context', 'transcript', 'entries'].includes(command),
+    readOnly: ['inspect', 'context', 'transcript', 'entries', 'window'].includes(command),
   });
   try {
     switch (command) {
+      case 'window':
+        return await h.window(id('conversation'), {
+          ...(values.from === undefined ? {} : { from: id('from') as EntryId }),
+          ...(values.min === undefined ? {} : { min: id('min') }),
+          ...(values.max === undefined ? {} : { max: id('max') }),
+        });
       case 'inspect':
         return await h.inspect();
       case 'entries': {
